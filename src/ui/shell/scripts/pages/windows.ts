@@ -16,6 +16,8 @@ function providerAvatarStyle(providerId: string): string {
 function renderWindowItem(p: any, providerMap: Record<string, string>): string {
   const pname = providerMap[p.providerId] || '未选平台';
   const checked = p.autoOpen === true ? ' checked' : '';
+  // API 窗口没有网页流量，代理/指纹配置对它无效；显示入口会让人误以为请求已走代理
+  const showProxyEntry = p.providerId !== 'api-key';
   const initial = (p.name || '?').trim().charAt(0).toUpperCase();
   const avatarStyle = providerAvatarStyle(p.providerId);
   return '<div class="ck-win-item" data-profile-id="' + escapeHtml(p.id) + '">' +
@@ -27,9 +29,11 @@ function renderWindowItem(p: any, providerMap: Record<string, string>): string {
     '</div>' +
     '<div class="ck-win-bottom">' +
       '<span class="ck-win-provider">' + escapeHtml(pname) + '</span>' +
-      '<span class="ck-win-proxy" data-profile-id="' + escapeHtml(p.id) + '" title="设置代理/指纹">' +
-        (p.proxy && p.proxy.enabled ? '🌐 代理' : '🌐') +
-      '</span>' +
+      (showProxyEntry
+        ? '<span class="ck-win-proxy" data-profile-id="' + escapeHtml(p.id) + '" title="设置代理/指纹">' +
+            (p.proxy && p.proxy.enabled ? '🌐 代理' : '🌐') +
+          '</span>'
+        : '') +
       '<label class="ck-win-check' + (p.autoOpen === true ? ' ck-win-check-on' : '') + '" title="启动时默认打开">' +
         '<input type="checkbox" data-profile-id="' + escapeHtml(p.id) + '"' + checked + ' />默认打开' +
       '</label>' +
