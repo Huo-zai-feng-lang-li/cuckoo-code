@@ -688,6 +688,15 @@ test('API 本地历史按 profile + session 双作用域隔离；新对话不误
   assert.ok(script.includes('function scopedSessionKey()'), '内存计划条目也应按 session 隔离');
 });
 
+test('API 连接设置：推理强度下拉包含 xhigh / max 扩展档', () => {
+  const select = html.match(/<select class="enh-input" id="api-reasoning-effort">[\s\S]*?<\/select>/)?.[0] || '';
+  assert.ok(select, '应有推理强度下拉');
+  for (const level of ['auto', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.ok(select.includes('value="' + level + '"'), '推理强度下拉应包含 ' + level);
+  }
+  assert.ok(html.includes('xhigh / max 仅部分模型支持'), '提示应说明扩展档的兼容性');
+});
+
 test('API 多会话左侧栏：常驻列表、切换、新建、删除', () => {
   assert.ok(html.includes('id="btn-api-sessions"') && html.includes('id="api-session-menu"'), '应有会话侧栏入口');
   assert.ok(html.includes('id="api-session-list"') && html.includes('id="api-session-new"'), '侧栏内应有列表与新建按钮');

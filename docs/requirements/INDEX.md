@@ -122,5 +122,6 @@
 | 129 | fix | [Chrome UA-CH 品牌 GREASE / 顺序与高熵字段一致性修复](./129-ua-ch-brand-grease.md) | doing | master | 2026-11-23 |
 | 130 | fix | [preload 控制台日志降噪（生产静默，保留错误）](./130-preload-console-noise.md) | done | master | 2026-11-24 |
 | 131 | feature | [API Key / OpenAI 兼容接入（保留网页 Provider 与窗口自动化）](./131-api-key-transport.md) | implemented | feat/131-api-key-transport | 2026-11-24 |
+| 132 | feature | [API 连接设置支持 xhigh / max 推理档位](./132-api-reasoning-effort-levels.md) | implemented | 未切分支（master 直接改） | 2026-11-29 |
 
-共 117 个需求。
+共 118 个需求。

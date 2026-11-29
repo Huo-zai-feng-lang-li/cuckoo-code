@@ -76,8 +76,11 @@ export interface StreamChatOptions {
   timeoutMs?: number;
   /** 传给 OpenAI 兼容接口的 function calling 工具定义 */
   tools?: OpenAiTool[];
-  /** 推理强度；auto/undefined 不下发（不支持该字段的网关会 400） */
-  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high';
+  /**
+   * 推理强度；auto/undefined 不下发（不支持该字段的网关会 400）。
+   * xhigh / max 为厂商扩展档，原样透传，由上游模型自行决定是否接受。
+   */
+  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /** 单次回复最大输出 tokens */
   maxOutputTokens?: number;
   /** usage 统计：on=请求 include_usage；auto/off 不主动请求，但网关返回也解析 */

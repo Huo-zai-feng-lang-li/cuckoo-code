@@ -131,6 +131,14 @@ const LEGACY_PET_SIZE: Record<string, number> = { small: 64, medium: 96, large: 
 /** API 工具调用模式：native=原生 function calling；cuckoo-js=网页模型代码块协议 */
 export type ApiToolMode = 'native' | 'cuckoo-js';
 
+/**
+ * 可下发的推理强度档位（原样写入请求体的 reasoning_effort）。
+ * xhigh / max 不是 OpenAI 标准档，只有部分厂商与模型接受；不支持时网关可能 400，
+ * 所以 auto（不下发）仍是默认值。
+ */
+export const API_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ApiReasoningEffort = 'auto' | typeof API_REASONING_EFFORTS[number];
+
 export interface ApiTransportPrefs {
   /** 旧版全局默认 Base URL（新窗口未单独配置时继承） */
   baseUrl: string;
@@ -149,7 +157,7 @@ export interface ApiTransportPrefs {
   /** 单次回复最大输出 tokens（默认 8192） */
   maxOutputTokens: number;
   /** 推理强度；auto 表示不下发 reasoning_effort */
-  reasoningEffort: 'auto' | 'low' | 'medium' | 'high';
+  reasoningEffort: ApiReasoningEffort;
   /** 是否支持图片输入；关闭时请求前过滤图片，文本附件仍可用 */
   vision: boolean;
   /** 额外系统提示词（最多 8000 字符） */
@@ -289,6 +297,21 @@ function normEnhancer(raw: any): PromptEnhancerConfig {
   };
 }
 
+/**
+ * 归一化推理强度：大小写不敏感；缺省沿用 fallback（按窗口继承），
+ * 非法值一律回退 auto，避免把网关不认识的档位发出去。
+ */
+function normReasoningEffort(raw: unknown, fallback: ApiReasoningEffort): ApiReasoningEffort {
+  if (typeof raw !== 'string') return fallback;
+  const v = raw.trim().toLowerCase();
+  if (!v) return fallback;
+  if (v === 'auto') return 'auto';
+  for (const level of API_REASONING_EFFORTS) {
+    if (level === v) return level;
+  }
+  return 'auto';
+}
+
 /** 规整单条 API 连接（不包含 byProfile） */
 function normApiConnection(raw: any, fallback?: ApiConnectionPrefs): ApiConnectionPrefs {
   const d = fallback || (DEFAULTS.apiTransport as ApiConnectionPrefs);
@@ -296,7 +319,6 @@ function normApiConnection(raw: any, fallback?: ApiConnectionPrefs): ApiConnecti
   const rounds = Number(r.maxToolRounds);
   const contextWindow = Number(r.contextWindow);
   const maxOutputTokens = Number(r.maxOutputTokens);
-  const reasoning = typeof r.reasoningEffort === 'string' ? r.reasoningEffort : d.reasoningEffort;
   const usage = typeof r.usageReporting === 'string' ? r.usageReporting : d.usageReporting;
   return {
     baseUrl: typeof r.baseUrl === 'string' ? r.baseUrl.trim() : d.baseUrl,
@@ -313,7 +335,7 @@ function normApiConnection(raw: any, fallback?: ApiConnectionPrefs): ApiConnecti
     maxOutputTokens: Number.isFinite(maxOutputTokens)
       ? Math.max(256, Math.min(32768, Math.round(maxOutputTokens)))
       : d.maxOutputTokens,
-    reasoningEffort: (reasoning === 'low' || reasoning === 'medium' || reasoning === 'high') ? reasoning : 'auto',
+    reasoningEffort: normReasoningEffort(r.reasoningEffort, d.reasoningEffort),
     vision: typeof r.vision === 'boolean' ? r.vision : d.vision,
     systemPrompt: typeof r.systemPrompt === 'string' ? r.systemPrompt.slice(0, 8000) : d.systemPrompt,
     label: typeof r.label === 'string' ? r.label.trim().slice(0, 40) : d.label,

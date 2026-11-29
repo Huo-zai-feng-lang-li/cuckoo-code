@@ -216,6 +216,12 @@ test('reasoning_effort / max_tokens 按配置下发，auto 不下发 reasoning_e
   assert.deepEqual(body.stream_options, { include_usage: true });
 
   captured = null;
+  for (const effort of ['xhigh', 'max']) {
+    await streamChat({ config: CONFIG, messages: [{ role: 'user', content: 'hi' }], fetchImpl, reasoningEffort: effort });
+    assert.equal(JSON.parse(captured.body).reasoning_effort, effort);
+    captured = null;
+  }
+
   await streamChat({ config: CONFIG, messages: [{ role: 'user', content: 'hi' }], fetchImpl, reasoningEffort: 'auto' });
   assert.equal(JSON.parse(captured.body).reasoning_effort, undefined);
 });

@@ -80,6 +80,18 @@ test('工具模式默认 native，cuckoo-js 按窗口独立保存', () => {
   assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').toolMode, 'native');
 });
 
+test('推理档位支持 xhigh / max，非法值回退 auto', () => {
+  ui.setApiConnection('win-a', { reasoningEffort: 'xhigh' });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').reasoningEffort, 'xhigh');
+  // 大小写不敏感，落盘统一小写（请求体原样下发）
+  ui.setApiConnection('win-a', { reasoningEffort: 'MAX' });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').reasoningEffort, 'max');
+  ui.setApiConnection('win-a', { reasoningEffort: 'ultra' });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').reasoningEffort, 'auto');
+  ui.setApiConnection('win-a', { reasoningEffort: 'auto' });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').reasoningEffort, 'auto');
+});
+
 test('渲染进程只能看到 Key 已配置标记，拿不到明文', () => {
   ui.setApiConnection('win-a', { apiKey: 'secret-a' });
   const safe = ui.redactPrefsForRenderer(ui.readPrefs());

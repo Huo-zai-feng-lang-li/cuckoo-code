@@ -1521,12 +1521,14 @@
           <input class="enh-input" id="api-max-tool-rounds" type="number" min="1" max="500" step="1" value="64" spellcheck="false" />
         </div>
         <div class="enh-field">
-          <label>推理强度 <span class="enh-hint">（auto = 不下发，兼容不支持该字段的网关）</span></label>
+          <label>推理强度 <span class="enh-hint">（auto = 不下发；xhigh / max 仅部分模型支持）</span></label>
           <select class="enh-input" id="api-reasoning-effort">
             <option value="auto">auto（不下发）</option>
             <option value="low">low</option>
             <option value="medium">medium</option>
             <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
           </select>
         </div>
       </div>
