@@ -31,16 +31,20 @@
     bottom: 6px;
   }
   /* 桌面版气泡：容器由 JS 定位在宠物上方。
-     窗口只有 200px 宽，气泡必须能溢出窗口（窗口本身透明无边框），
-     否则 flex 会把文字压成竖排。 */
-  #stage .ck-pet-bubbles { max-width: none; }
+     坑：.ck-pet-bubbles 是绝对定位，包含块是 .ck-pet（96~256px），可用宽度
+     远小于一句话；只写 max-width:none 的话 flex 会把文字压成竖排，
+     而写成 nowrap 溢出的部分又会被窗口边界硬裁（右侧芯片贴边、后半句消失）。
+     所以容器必须显式撑满窗口宽，气泡才能按窗口宽正常排版。 */
+  #stage .ck-pet-bubbles { width: 100vw; }
   /* 桌面窗口里不画小尾巴：宠物与气泡的从属关系本就一目了然，
      且窗口高度受限，尾巴容易落在宠物身上变成"菱形噪点"。 */
   #stage .ck-pet-bubbles::after { display: none !important; }
   #stage .ck-pet-bubble {
-    width: max-content;
-    max-width: min(560px, 96vw);
-    white-space: nowrap;
+    /* 宽度交给内容（受 max-width 约束）：用 max-content 不会换行，
+       超长文案会顶破窗口右边缘，表现为右侧没有内边距。 */
+    width: auto;
+    max-width: calc(100vw - 16px);
+    white-space: normal;
     text-align: center;
   }
 </style>
