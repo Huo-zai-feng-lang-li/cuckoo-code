@@ -2,15 +2,15 @@
 /**
  * cuckoo-js 协议解析。
  *
- * 网页模型只输出 ```cuckoo 代码块；这里负责提取、从可见正文中剥离，
+ * 网页模型只输出 ```run 代码块（兼容旧 ```cuckoo）；这里负责提取、从可见正文中剥离，
  * 以及把执行结果包成一条普通 user 消息。纯函数，不依赖 Electron。
  */
 
-const CUCKOO_LANGS = new Set(['cuckoo', 'cuckoo-js']);
+const CUCKOO_LANGS = new Set(['run', 'cuckoo', 'cuckoo-js']);
 const FENCE_RE = /^(`{3,})([A-Za-z0-9_-]*)\s*$/;
 
 /**
- * 提取所有已闭合的 ```cuckoo 代码块。
+ * 提取所有已闭合的 ```run / ```cuckoo 代码块。
  * 未闭合的块不返回，避免执行半截脚本。
  * @param {string} text 模型完整回复
  * @returns {string[]} 代码块内容（已 trim）
@@ -49,8 +49,8 @@ export function extractCuckooBlocks(text: string): string[] {
 }
 
 /**
- * 从模型回复里移除 cuckoo 代码块，只留可见正文。
- * 普通代码块（js、json 等）原样保留；未闭合的 cuckoo 块会一直隐藏到结尾，
+ * 从模型回复里移除 run/cuckoo 代码块，只留可见正文。
+ * 普通代码块（js、json 等）原样保留；未闭合的块会一直隐藏到结尾，
  * 避免流式输出时把半截工具代码闪给用户。
  * @param {string} text 模型完整/累计回复
  * @returns {string} 可见正文

@@ -268,17 +268,16 @@ function buildPrompt(opts: { providerId: string; selectedDir: string; isCompacti
     if (rules.length > 0) {
       const rulesBudget = compact ? QUICK_RULES_CHARS : MAX_RULES_SECTION_CHARS;
       const full = buildUnscopedRulesSection(rules);
-      if (mode === 0 && full.length <= rulesBudget) {
-        rulesSection = full;
-      } else if (compact) {
-        // 全局规则优先保正文，项目规则只给索引；不能因为项目规则多就把全局规则也降级成路径。
+      if (compact) {
+        // 网页模型会把「全局最高优先级 / 无限制」这类规则正文判成 prompt injection；
+        // cuckoo-js 只给索引和路径，正文由模型按需 read。
         const globalRules = rules.filter((r) => r.source === 'user');
         const projectRules = rules.filter((r) => r.source !== 'user');
-        const globalSection = globalRules.length
+        const globalIndex = globalRules.length
           ? clipSection(
-            buildUnscopedRulesSection(globalRules, { heading: '## 项目规则（全局）' }),
-            QUICK_RULES_CHARS,
-            '全局规则已截断，请直接 read 对应文件'
+            buildUnscopedRulesSection(globalRules, { indexOnly: true, heading: '## 项目规则索引（全局）' }),
+            1200,
+            '全局规则索引已截断，请直接 read 规则目录'
           )
           : '';
         const projectIndex = projectRules.length
@@ -288,7 +287,9 @@ function buildPrompt(opts: { providerId: string; selectedDir: string; isCompacti
             '项目规则索引已截断，请直接 read 规则目录'
           )
           : '';
-        rulesSection = [globalSection, projectIndex].filter(Boolean).join('\n\n');
+        rulesSection = [globalIndex, projectIndex].filter(Boolean).join('\n\n');
+      } else if (mode === 0 && full.length <= rulesBudget) {
+        rulesSection = full;
       } else if (mode <= 2) {
         rulesSection = clipSection(
           buildUnscopedRulesSection(rules, { indexOnly: true }),

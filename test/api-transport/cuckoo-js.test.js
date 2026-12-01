@@ -12,10 +12,10 @@ import {
   codePreview,
 } from '../../src/api-transport/cuckoo-js.js';
 
-test('提取 cuckoo 代码块，忽略普通代码块', () => {
+test('提取 run 代码块，忽略普通代码块', () => {
   const text = [
     '先说明一句。',
-    '```cuckoo',
+    '```run',
     'const out = await bash("dir");',
     'log(out);',
     '```',

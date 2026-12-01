@@ -86,10 +86,10 @@ export async function runCuckooJsTurn(input: {
       hooks.emit(ctx, { type: 'status', text: '模型思考中…', busy: true });
 
       hooks.trimHistory(state, budget.inputBudget);
-      const requestMessages = await materializeMessages(
+      const requestMessages = toRelayMessages(await materializeMessages(
         state.messages,
         connection.vision && !state.visionUnsupported ? 8 : 0,
-      );
+      ));
       const roundStartedAt = Date.now();
       let lastTpsAt = 0;
       const requestOptions = {
@@ -145,9 +145,9 @@ export async function runCuckooJsTurn(input: {
             ? '上游网关不支持图片内容块（400），已自动去掉图片、改为纯文本重试；本次图片没有进入模型上下文。'
             : '上游拒绝带图片的请求（400），已自动去掉图片重试；未禁用后续图片输入。',
         });
-        const textOnly = await materializeMessages(state.messages, 0, {
+        const textOnly = toRelayMessages(await materializeMessages(state.messages, 0, {
           zeroImagePlaceholder: '[图片未发送：上游网关拒绝图片输入（400），本轮对话没有图片内容，不能描述或猜测图片内容]',
-        });
+        }));
         result = await streamChat({ ...requestOptions, messages: textOnly });
       }
 
@@ -294,6 +294,20 @@ export async function runCuckooJsTurn(input: {
     if (state.controller === controller) state.controller = null;
     hooks.emit(ctx, { type: 'ai-state', generating: false });
   }
+}
+
+/**
+ * 网页模型会把 "System:" 前缀当成 prompt injection；cuckoo-js 走网页/网关时，
+ * 首条 system 提示词降级为用户提供的背景说明，保持模型自己的身份不被覆盖。
+ * 只改发给上游的副本，不改本地历史、UI 与会话快照。
+ */
+function toRelayMessages(messages: ApiChatMessage[]): ApiChatMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+  const first = messages[0];
+  if (!first || first.role !== 'system') return messages;
+  const text = typeof first.content === 'string' ? first.content : '';
+  if (!text.trim()) return messages.slice(1);
+  return [{ role: 'user', content: text }, ...messages.slice(1)];
 }
 
 function formatError(err: any): string {

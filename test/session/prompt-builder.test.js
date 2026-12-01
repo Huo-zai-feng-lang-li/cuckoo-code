@@ -125,15 +125,15 @@ test('buildPrompt PLATFORM_INFO 含当前平台信息', () => {
   }
 });
 
-test('buildPrompt quick 模板可直接加载且包含 cuckoo-js 契约', () => {
+test('buildPrompt quick 模板可直接加载且包含 run 契约', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-pb-'));
   try {
     const tpl = pb.loadTemplate('quick');
     assert.ok(tpl.path.endsWith(path.join('src', 'prompt', 'quick.md')), tpl.path);
     const r = pb.buildPrompt({ providerId: 'quick', selectedDir: tmp });
     assert.ok(!r.error, r.error);
-    assert.ok(r.prompt.includes('```cuckoo'), '必须告诉模型输出 cuckoo 代码块');
-    assert.ok(r.prompt.includes('declare function bash'), '必须给出 bash 签名');
+    assert.ok(r.prompt.includes('```run'), '必须告诉模型输出 run 代码块');
+    assert.ok(r.prompt.includes('bash(command'), '必须给出 bash 签名');
     assert.ok(r.prompt.includes('mcpCall'), '必须给出 MCP 工具声明');
     assert.ok(r.prompt.length <= 16000, 'Quick 首条消息预算 16000，实际 ' + r.prompt.length);
   } finally {
@@ -141,7 +141,7 @@ test('buildPrompt quick 模板可直接加载且包含 cuckoo-js 契约', () => 
   }
 });
 
-test('buildPrompt quick 注入全局规则、技能索引和 MCP 章节，且不挤爆预算', () => {
+test('buildPrompt quick 走最小提示词，不注入规则正文/技能/MCP 正文', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-pb-quick-'));
   const home = path.join(tmp, 'home');
   const rulesDir = path.join(home, '.agents', 'rules');
@@ -156,11 +156,10 @@ test('buildPrompt quick 注入全局规则、技能索引和 MCP 章节，且不
   try {
     const r = pb.buildPrompt({ providerId: 'quick', selectedDir: tmp });
     assert.ok(!r.error, r.error);
-    assert.ok(r.prompt.includes('## 项目规则'), '缺少项目规则章节');
-    assert.ok(r.prompt.includes('这条规则必须进入 cuckoo-js'), '规则正文没有注入');
-    assert.ok(r.prompt.includes('## 可用技能（Skills）'), '缺少技能章节');
-    assert.ok(r.prompt.includes('## MCP 能力'), '缺少 MCP 章节');
-    assert.ok(r.prompt.includes('mcpListServers'), '缺少 MCP 工具调用说明');
+    assert.ok(r.prompt.includes('当前项目：'), '缺少项目目录');
+    assert.ok(r.prompt.includes('项目规则在 `.agents/rules/`'), '缺少规则路径提示');
+    assert.ok(!r.prompt.includes('这条规则必须进入 cuckoo-js'), '规则正文不应注入，避免网页模型判注入');
+    assert.ok(!r.prompt.includes('全局最高优先级'), '全局规则正文不应注入');
     assert.ok(r.prompt.length <= 16000, 'Quick 首条消息预算 16000，实际 ' + r.prompt.length);
   } finally {
     if (oldHome === undefined) delete process.env.CUCKOO_HOME;

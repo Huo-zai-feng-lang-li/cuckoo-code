@@ -1547,10 +1547,10 @@
         </div>
       </div>
       <div class="enh-field">
-        <label>工具调用方式 <span class="enh-hint" id="api-tool-mode-hint">（native 适合标准 API；cuckoo-js 适合只认代码块的网页模型）</span></label>
+        <label>工具调用方式 <span class="enh-hint" id="api-tool-mode-hint">（native 适合标准 API；run 中继适合只认代码块的网页模型）</span></label>
         <select class="enh-input" id="api-tool-mode">
           <option value="native">原生 function calling（默认）</option>
-          <option value="cuckoo-js">Cuckoo 代码块（AWS Quick 等网页模型）</option>
+          <option value="cuckoo-js">本地脚本中继（AWS Quick 等网页模型）</option>
         </select>
       </div>
       <div class="enh-field">
@@ -7237,7 +7237,7 @@
     if (apiTransportEls.toolMode) apiTransportEls.toolMode.value = toolMode;
     if (apiTransportEls.toolModeHint) {
       apiTransportEls.toolModeHint.textContent = toolMode === 'cuckoo-js'
-        ? '（模型写 ```cuckoo 代码块，工具在本机执行；适合拒绝原生 tools 的网页模型）'
+        ? '（模型写 ```run 代码块，工具在本机执行；适合拒绝原生 tools 的网页模型）'
         : '（标准 OpenAI tools / tool_calls；大多数 API 与 DeepSeek 用这个）';
     }
     if (apiTransportEls.vision) apiTransportEls.vision.checked = t.vision !== false;
@@ -7337,7 +7337,7 @@
       apiToolModePrev = next;
       // 模式是会话级协议，旧会话历史不能混用；切换后立即开新会话。
       if (api.newConversation) api.newConversation().catch(function () { /* ignore */ });
-      appendToast(next === 'cuckoo-js' ? '已切到 Cuckoo 代码块模式，并新建对话' : '已切到原生工具模式，并新建对话');
+      appendToast(next === 'cuckoo-js' ? '已切到本地脚本中继模式，并新建对话' : '已切到原生工具模式，并新建对话');
     });
   });
   function clearApiTransportKey() {

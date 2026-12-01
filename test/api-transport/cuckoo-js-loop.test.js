@@ -102,6 +102,25 @@ test('最终纯文本：不执行工具，不带 native tools，原样结束', a
   assert.equal(state.messages.at(-1).content, '最终答案');
 });
 
+test('cuckoo-js 不把 system 原样发给网页模型，避免被判 prompt injection', async () => {
+  h.streams = [];
+  h.execs = [];
+  h.streamImpl = async (opts) => {
+    h.streams.push(opts);
+    return { text: '好', think: '' };
+  };
+  h.execImpl = async () => ({ success: true, output: 'x' });
+  const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
+  const state = makeState();
+  const r = await runCuckooJsTurn({ ctx: {}, state, controller: state.controller, runtime: makeRuntime(), hooks: makeHooks() });
+  assert.equal(r.success, true);
+  const sent = h.streams[0].messages;
+  assert.equal(sent.some((m) => m.role === 'system'), false, '不能发送 system role');
+  assert.equal(sent[0].role, 'user');
+  assert.equal(sent[0].content, 'sys');
+  assert.equal(state.messages[0].role, 'system', '本地历史仍保留 system，不能被改写');
+});
+
 test('代码块执行后把结果作为 internal user 回传，再请求下一轮', async () => {
   h.streams = [];
   h.execs = [];
