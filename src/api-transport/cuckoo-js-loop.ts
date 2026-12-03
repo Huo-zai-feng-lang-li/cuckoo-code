@@ -342,7 +342,7 @@ function formatError(err: any): string {
  */
 function hasNonZeroExit(output: string | undefined): boolean {
   const text = String(output || '');
-  const re = /\[exit code: ([1-9]\d*)\]/g;
+  const re = /\[exit code: [1-9]\d*\]\s*$/;
   return re.test(text);
 }
 

@@ -136,8 +136,9 @@ export function formatCuckooBatch(
     return title + '\n' + sections.join('\n\n');
   };
   let out = render();
+  let guard = 0;
   // 极端多块时 headers 本身占满预算：再压缩正文，不靠外层截断吃掉末尾块。
-  while (out.length > RESULT_MAX && bodyBudget > 40) {
+  while (out.length > RESULT_MAX && bodyBudget > 40 && guard++ < 20) {
     bodyBudget = Math.max(40, bodyBudget - Math.max(8, Math.ceil((out.length - RESULT_MAX) / total)));
     out = render();
   }

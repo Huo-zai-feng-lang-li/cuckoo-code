@@ -251,7 +251,8 @@ function wireEvents(h: typeof hooks): void {
 
 /** 压缩动作统一走注入实现；未注入时安全降级，不能让点击按钮直接抛错。 */
 function runCompaction(dir?: string): Promise<void> {
-  return hooks.compaction ? hooks.compaction.runCompaction(dir) : Promise.resolve();
+  if (!hooks.compaction) { console.warn('[Cuckoo Code] compaction 未注入，压缩动作被忽略'); return Promise.resolve(); }
+  return hooks.compaction.runCompaction(dir);
 }
 
 function checkPendingCompact(): Promise<boolean> {
