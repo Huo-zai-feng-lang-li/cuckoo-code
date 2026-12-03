@@ -151,3 +151,24 @@
 - 边界：网关不动；工具执行仍在 `cuckoo-js-exec.ts`，`ALLOWED_TOOLS` 未变，`mysql` / `webFetch` / `openBrowserWindow` / `injectJS` / `runAgent` / `attachFile` 仍不暴露。
 - 验证：`npm test` 171 文件 / 1711 用例通过；typecheck 通过；lint 0 error / 75 warning；compile 通过。
 - 未完成：真机 UI 复测（需重启 `npm start` 或重打 `dist/win-unpacked`，旧 asar 是 11-25 的）；未提交。
+
+## cuckoo-js 回填/思考/usage/停止修复（2026-12-02）
+
+- 分支 `refactor/layering-compaction`，版本 `0.10.253`。
+- compaction 重构闭环：`session/compaction.ts` 已移到 `bridge/compaction.ts`；overlay 不再直接 import session，`wireEvents` 注入 `compaction`，entry 注入五个方法；旧测试路径已改。typecheck 已恢复。
+- 多块回填改为结构化：`formatCuckooBatch` 输出“共 N 块，成功 X，失败 Y”，每块带 `【第 i/N 块 · 成功/失败】`，按总预算分配正文，避免逐块截断后外层再截断吃掉后面的块。
+- 块级成败不再只看 JS 是否跑完：`bash/pwsh` 非零退出（正文带 `[exit code: N]`）会把该块标为失败；失败块优先保留 output，不丢 `node --test` 的失败详情；`tool-end` 也同步使用块级 success，UI 工具卡片显示“失败”。
+- `cuckooFenceState` 已识别 `run` 围栏，未闭合 ` ```run ` 不再静默漏提示/漏泄漏。
+- 思考内容随 assistant 落盘到 `think`，`getApiHistory` 回传、harness 重载恢复思考块；内部工具轮仍按原设计不进可见历史。
+- 网关不返回 usage 时，Cuckoo 发 `estimated:true` + 本轮估算，UI 显示 `API ≈N tok` 并提示“网关未返回 usage，按字符估算”；`usageTotal` 只累计真实值，不写估算。
+- 网关新增 `POST /v1/chat/completions/stop`，按 `conversation_id` abort 在途上游；Cuckoo 显式 stop 不再 404。网关测试覆盖“stopped=true、上游收到 abort、不补 DONE”。
+- 真实 E2E（隔离 fixture `D:\Desktop\Super-File\cuckoo-e2e\fixture`，临时 home/userData，真实网关 `127.0.0.1:43861`，模型 `person-deepseek-v4-1-flash-261017`）：
+  - 会话 `s-e2e-fixed-2`，13 条消息，7 个模型轮次，4 次多块回填（4/2/3/2 块）。
+  - `node --test` 块被正确标为“失败”（`8 !== 6`），独立统计块“成功”（6 / 3340 / 556.67 / 500 / 华东）。
+  - 模型生成并读回 `reports/e2e-fixed.md`（4452 字节），`src/`、`test/` 未改。
+  - 重载 harness 后最终 assistant 的思考块恢复；usage 徽标显示 `API ≈10,767 tok` + 估算提示。
+  - 停止链路真实触发：发送长文任务 3 秒后 stop，网关 metrics 该请求 `status=cancelled`，Cuckoo 返回 `code=stopped`，会话未写入半截 assistant。
+- 验证：`npm run typecheck`、`npm test`（171 文件 / 1718 用例）、`npm run lint`（0 error / 75 既有 warning）、`npm run compile` 通过（均在最后 UI 卡片状态改动后复跑）；网关 `npm test`（74/74）、`npm run check` 通过。
+- 清理：临时 Electron/Node 进程已停止，`cuckoo-e2e\home2`、`%APPDATA%\cuckoo-e2e-session2`、`cdp-eval.mjs`、`start2.*.log`、旧版冲突报告 `e2e-report.md` 已删除；仅保留 `D:\Desktop\Super-File\cuckoo-e2e\fixture` 与 `reports\e2e-fixed.md` 作证据。
+- 真实配置：`C:\Users\Administrator\.cuckoo\ui-prefs.json` 中 `profile-1795569332441-p0ka2g`（codex2api）的 `contextWindow` 已从 1000000 调整为厂商上限 524288；`maxOutputTokens` 保持 32768，网关未转发 `max_tokens`，实际输出上限仍由上游模型决定。
+- 未做：`max_tokens` 仍未转发到上游（网关 `parseChat` 丢弃）；网关 usage 仍是估算而非上游真实 token。
