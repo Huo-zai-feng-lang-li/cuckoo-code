@@ -1906,7 +1906,9 @@
         if (!r || !r.success || !Array.isArray(r.items) || !r.items.length) return;
         if (history.length) return;
         history = r.items.map(function (it) {
-          return { t: it.t === 'assistant' ? 'assistant' : 'user', text: String(it.text == null ? '' : it.text) };
+          var item = { t: it.t === 'assistant' ? 'assistant' : 'user', text: String(it.text == null ? '' : it.text) };
+          if (it.think) item.think = String(it.think);
+          return item;
         });
         saveHist();
         restoreHist();
@@ -5462,7 +5464,7 @@
 
   if (api.onEvent) {
     var apiUsageEl = document.getElementById('api-usage');
-    function renderApiUsage(total) {
+    function renderApiUsage(total, estimated) {
       if (!apiUsageEl || !total) return;
       var n = Number(total.total_tokens) || 0;
       if (!n) {
@@ -5471,7 +5473,8 @@
         apiUsageEl.classList.remove('has-data');
         return;
       }
-      apiUsageEl.textContent = 'API ' + n.toLocaleString('zh-CN') + ' tok';
+      apiUsageEl.textContent = 'API ' + (estimated ? '≈' : '') + n.toLocaleString('zh-CN') + ' tok';
+      apiUsageEl.title = estimated ? '网关未返回 usage，按字符估算' : '';
       apiUsageEl.classList.add('has-data');
     }
     api.onEvent(function (payload) {
@@ -5489,8 +5492,14 @@
           break;
         }
         case 'usage': {
-          renderApiUsage(payload.total || payload.usage);
-          var uTotal = payload.total || payload.usage || {};
+          // total 是上游真实累计（网关不支持时为空对象）；没有真实累计就用本轮估算，
+          // 但必须打 estimated 标记，界面显示“≈”，不能伪装成精确值。
+          var uReal = payload.total || {};
+          var uFallback = payload.usage || {};
+          var uShow = Number(uReal.total_tokens) > 0 ? uReal : uFallback;
+          var uEstimated = !!(payload.estimated || uShow.estimated);
+          renderApiUsage(uShow, uEstimated);
+          var uTotal = Number(uReal.total_tokens) > 0 ? uReal : uShow;
           if (api.updateTokenUsage) {
             Promise.resolve(api.updateTokenUsage({
               context: Number(payload.context) || 0,

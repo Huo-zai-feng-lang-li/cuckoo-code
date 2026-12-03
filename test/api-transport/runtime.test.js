@@ -293,6 +293,20 @@ test('getApiHistory 只回传用户/助手正文，供 API 重启恢复界面', 
   ]);
 });
 
+test('getApiHistory 回传 assistant.think，供会话重载后恢复思考块', async () => {
+  h.loadMessages = [
+    { role: 'user', content: '问题' },
+    { role: 'assistant', content: '回答', think: '这是思考过程' },
+  ];
+  const ctx = { ...makeCtx(), profileId: 'hist-think' };
+  const { getApiHistory } = await import('../../src/api-transport/runtime.js');
+  const r = getApiHistory(ctx);
+  assert.deepEqual(r.items, [
+    { t: 'user', text: '问题' },
+    { t: 'assistant', text: '回答', think: '这是思考过程' },
+  ]);
+});
+
 test('隐藏技能/计划指令不进历史气泡：displayText 优先，content 仍完整发给模型', async () => {
   h.loadMessages = [];
   h.materializeImpl = null;

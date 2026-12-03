@@ -44,6 +44,11 @@ export interface ApiChatMessage {
    */
   displayText?: string;
   /**
+   * 本回合模型思考内容（仅本地持久化/恢复 UI 用，绝不发往模型）。
+   * 实时流已经通过 stream 事件透传；这里补磁盘字段，重载会话后仍能回放。
+   */
+  think?: string;
+  /**
    * 内部续传消息：cuckoo-js 的工具结果以 user role 回传，但不是新的用户轮次。
    * UI 历史、上下文轮次和持久化裁剪都必须跳过它。
    */

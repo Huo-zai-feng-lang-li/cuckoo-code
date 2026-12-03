@@ -86,7 +86,7 @@ test('最终纯文本：不执行工具，不带 native tools，原样结束', a
   h.execs = [];
   h.streamImpl = async (opts) => {
     h.streams.push(opts);
-    return { text: '最终答案', think: '想一下', usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 } };
+    return { text: '最终答案', think: '想一下', usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
   };
   h.execImpl = async (...args) => { h.execs.push(args); return { success: true, output: 'x' }; };
   const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
@@ -100,6 +100,11 @@ test('最终纯文本：不执行工具，不带 native tools，原样结束', a
   assert.equal(h.streams[0].conversationId, 'cuckoo-js:s1');
   assert.equal(state.messages.at(-1).role, 'assistant');
   assert.equal(state.messages.at(-1).content, '最终答案');
+  assert.equal(state.messages.at(-1).think, '想一下', '思考内容必须随 assistant 落盘，重载后才能回放');
+  const usageEvent = hooks.events.find((e) => e.type === 'usage');
+  assert.ok(usageEvent, '必须发出 usage 事件');
+  assert.equal(usageEvent.estimated, false);
+  assert.deepEqual(usageEvent.total, { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 });
 });
 
 test('cuckoo-js 不把 system 原样发给网页模型，避免被判 prompt injection', async () => {
@@ -168,9 +173,67 @@ test('同一轮多个 cuckoo 块合并成一条 user 结果，避免 3000 续接
   assert.equal(h.execs.length, 2);
   const internalUsers = state.messages.filter((m) => m.role === 'user' && m.internal);
   assert.equal(internalUsers.length, 1);
-  assert.match(internalUsers[0].content, /A/);
-  assert.match(internalUsers[0].content, /B/);
+  assert.match(internalUsers[0].content, /【第 1\/2 块 · 成功】\nA/);
+  assert.match(internalUsers[0].content, /【第 2\/2 块 · 成功】\nB/);
+  assert.ok(internalUsers[0].content.indexOf('第 1/2 块') < internalUsers[0].content.indexOf('第 2/2 块'));
   assert.equal(h.streams[1].tools, undefined);
+});
+
+test('多块中某块失败时逐块标记失败，不把整条结果伪造成成功', async () => {
+  h.streams = [];
+  h.execs = [];
+  h.streamImpl = async (opts) => {
+    h.streams.push(opts);
+    if (h.streams.length === 1) {
+      return { text: '```run\nawait bash("a")\n```\n```run\nawait bash("b")\n```' };
+    }
+    return { text: '收到' };
+  };
+  h.execImpl = async (...args) => {
+    h.execs.push(args);
+    return h.execs.length === 1
+      ? { success: true, output: 'A-OK' }
+      : { success: false, error: 'B-FAIL' };
+  };
+  const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
+  const state = makeState();
+  const r = await runCuckooJsTurn({ ctx: {}, state, controller: state.controller, runtime: makeRuntime({ maxToolRounds: 3 }), hooks: makeHooks() });
+  assert.equal(r.success, true);
+  const merged = state.messages.find((m) => m.role === 'user' && m.internal).content;
+  assert.match(merged, /成功 1 块，失败 1 块/);
+  assert.match(merged, /【第 1\/2 块 · 成功】\nA-OK/);
+  assert.match(merged, /【第 2\/2 块 · 失败】\nERROR: B-FAIL/);
+});
+
+test('脚本跑完但命令非零退出时，该块标记失败（node --test 失败不能算成功）', async () => {
+  h.streams = [];
+  h.execs = [];
+  h.streamImpl = async (opts) => {
+    h.streams.push(opts);
+    if (h.streams.length === 1) {
+      return { text: '```run\nawait bash("node --test")\n```\n```run\nawait bash("echo ok")\n```' };
+    }
+    return { text: '收到' };
+  };
+  h.execImpl = async (...args) => {
+    h.execs.push(args);
+    return h.execs.length === 1
+      ? { success: true, output: 'not ok 1 - 只汇总 paid 订单\n8 !== 6\n[exit code: 1]' }
+      : { success: true, output: 'ok' };
+  };
+  const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
+  const state = makeState();
+  const hooks = makeHooks();
+  const r = await runCuckooJsTurn({ ctx: {}, state, controller: state.controller, runtime: makeRuntime({ maxToolRounds: 3 }), hooks });
+  assert.equal(r.success, true);
+  const merged = state.messages.find((m) => m.role === 'user' && m.internal).content;
+  assert.match(merged, /成功 1 块，失败 1 块/);
+  assert.match(merged, /【第 1\/2 块 · 失败】\nnot ok 1/);
+  assert.match(merged, /\[exit code: 1\]/);
+  assert.match(merged, /【第 2\/2 块 · 成功】\nok/);
+  const ends = hooks.events.filter((e) => e.type === 'tool-end');
+  assert.equal(ends[0].success, false, 'UI 卡片也必须标失败');
+  assert.equal(ends[1].success, true);
 });
 
 test('toolsEnabled=false 时只提示，不执行代码块', async () => {
@@ -218,4 +281,40 @@ test('未闭合的 cuckoo 块不执行，也不把原始代码写进可见历史
   assert.equal(last.role, 'assistant');
   assert.match(last.displayText, /未闭合/);
   assert.doesNotMatch(last.displayText, /await bash/);
+});
+
+test('未闭合的 run 块同样不执行，且给出明确提示', async () => {
+  h.streams = [];
+  h.execs = [];
+  h.streamImpl = async () => ({ text: '```run\nawait bash("dir")' });
+  h.execImpl = async (...args) => { h.execs.push(args); return { success: true, output: 'x' }; };
+  const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
+  const state = makeState();
+  const hooks = makeHooks();
+  const r = await runCuckooJsTurn({ ctx: {}, state, controller: state.controller, runtime: makeRuntime({ maxToolRounds: 2 }), hooks });
+  assert.equal(r.success, true);
+  assert.equal(h.execs.length, 0);
+  assert.match(r.text, /未闭合/);
+  assert.match(r.text, /run/);
+  const last = state.messages.at(-1);
+  assert.match(last.displayText, /未闭合/);
+  assert.doesNotMatch(last.displayText, /await bash/);
+});
+
+test('网关不返回 usage 时标记为估算，不伪装成精确 token', async () => {
+  h.streams = [];
+  h.execs = [];
+  h.streamImpl = async () => ({ text: '没有 usage 的回答', think: '想' });
+  h.execImpl = async () => ({ success: true, output: 'x' });
+  const { runCuckooJsTurn } = await import('../../src/api-transport/cuckoo-js-loop.js');
+  const state = makeState();
+  const hooks = makeHooks();
+  const r = await runCuckooJsTurn({ ctx: {}, state, controller: state.controller, runtime: makeRuntime(), hooks });
+  assert.equal(r.success, true);
+  const usageEvent = hooks.events.find((e) => e.type === 'usage');
+  assert.ok(usageEvent);
+  assert.equal(usageEvent.estimated, true);
+  assert.equal(usageEvent.usage.estimated, true);
+  assert.ok(usageEvent.usage.total_tokens > 0);
+  assert.deepEqual(usageEvent.total, {}, '估算值不能写进真实累计');
 });

@@ -33,7 +33,7 @@ function setupGlobals() {
 beforeEach(async () => {
   vi.resetModules();
   setupGlobals();
-  compaction = await import('../../src/session/compaction.js');
+  compaction = await import('../../src/bridge/compaction.js');
 });
 
 // 构造：根(1,USER) → (2,ASSISTANT) → (3,USER) → (4,ASSISTANT)

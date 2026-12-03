@@ -288,12 +288,12 @@ function abortRunningWork(ctx: any): void {
  */
 export function getApiHistory(ctx: any): {
   success: boolean;
-  items: Array<{ t: 'user' | 'assistant'; text: string }>;
+  items: Array<{ t: 'user' | 'assistant'; text: string; think?: string }>;
   sessionId: string;
   title: string;
 } {
   const st = getState(ctx);
-  const items: Array<{ t: 'user' | 'assistant'; text: string }> = [];
+  const items: Array<{ t: 'user' | 'assistant'; text: string; think?: string }> = [];
   for (const m of st.messages) {
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     // cuckoo-js 的工具轮 assistant/工具结果属于内部上下文，不能显示成用户气泡。
@@ -312,7 +312,8 @@ export function getApiHistory(ctx: any): {
     }
     text = text.trim();
     if (!text && m.attachments && m.attachments.length) text = '[附件 ' + m.attachments.length + ' 个]';
-    if (text) items.push({ t: m.role, text });
+    const think = typeof (m as any).think === 'string' ? String((m as any).think).trim() : '';
+    if (text || think) items.push({ t: m.role, text, ...(think ? { think } : {}) });
   }
   return { success: true, items: items.slice(-200), sessionId: st.sessionId, title: st.title };
 }

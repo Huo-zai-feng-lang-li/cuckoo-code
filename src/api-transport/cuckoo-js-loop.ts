@@ -17,7 +17,7 @@ import type { ContextBudget } from './context.js';
 import { estimateMessageTokens } from './context.js';
 import { materializeMessages } from './attachments.js';
 import { executeCuckooJs } from './cuckoo-js-exec.js';
-import { extractCuckooBlocks, stripCuckooBlocks, formatCuckooResult, codePreview } from './cuckoo-js.js';
+import { extractCuckooBlocks, stripCuckooBlocks, formatCuckooResult, formatCuckooBatch, codePreview } from './cuckoo-js.js';
 
 export interface CuckooRuntimeOptions {
   config: any;
@@ -156,23 +156,37 @@ export async function runCuckooJsTurn(input: {
       }
 
       const elapsedSec = Math.max(0.2, (Date.now() - roundStartedAt) / 1000);
-      const promptTokens = Number(result.usage && result.usage.prompt_tokens) || 0;
-      const completionTokens = Number(result.usage && result.usage.completion_tokens) || 0;
+      const reportedUsage = result.usage;
+      const promptTokens = Number(reportedUsage && reportedUsage.prompt_tokens) || 0;
+      const completionTokens = Number(reportedUsage && reportedUsage.completion_tokens) || 0;
+      const hasReportedUsage = promptTokens + completionTokens > 0
+        || Number(reportedUsage && reportedUsage.total_tokens) > 0;
       const tps = completionTokens > 0
         ? Math.round((completionTokens / elapsedSec) * 10) / 10
         : Math.round(((result.text || '').length / 3.5 / elapsedSec) * 10) / 10;
       const contextTokens = (promptTokens + completionTokens) > 0
         ? promptTokens + completionTokens
         : state.messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-      if (result.usage) {
+      // 网关不返回 usage 时不要显示 0 或伪造精确值：给出带 estimated 标记的估算，
+      // UI 用“≈”区分；usageTotal 只累计上游真实值，避免把估算写进历史累计。
+      const estimatedUsage = {
+        prompt_tokens: state.messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0),
+        completion_tokens: estimateTokens(result.text || '') + estimateTokens(result.think || ''),
+        total_tokens: 0,
+        estimated: true,
+      };
+      estimatedUsage.total_tokens = estimatedUsage.prompt_tokens + estimatedUsage.completion_tokens;
+      const shownUsage = hasReportedUsage ? reportedUsage : estimatedUsage;
+      if (hasReportedUsage && reportedUsage) {
         for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens']) {
-          state.usageTotal[key] = (Number(state.usageTotal[key]) || 0) + (Number(result.usage[key]) || 0);
+          state.usageTotal[key] = (Number(state.usageTotal[key]) || 0) + (Number(reportedUsage[key]) || 0);
         }
       }
       hooks.emit(ctx, {
         type: 'usage',
-        usage: result.usage || {},
+        usage: shownUsage,
         total: { ...state.usageTotal },
+        estimated: !hasReportedUsage,
         context: contextTokens,
         tps: tps > 0 ? tps : 0,
       });
@@ -188,13 +202,18 @@ export async function runCuckooJsTurn(input: {
         // 明确的可见提示，避免重载后把半截代码当成普通回答显示。
         const fenceState = cuckooFenceState(raw);
         const unclosedNotice = fenceState === 'unclosed'
-          ? '模型输出了未闭合的 cuckoo 代码块，已忽略且没有执行。'
+          ? '模型输出了未闭合的 run/cuckoo 代码块，已忽略且没有执行。'
           : fenceState === 'closed'
-            ? '模型输出了空的 cuckoo 代码块，没有执行。'
+            ? '模型输出了空的 run/cuckoo 代码块，没有执行。'
             : '';
         const shown = visible || unclosedNotice;
         if (raw) {
-          state.messages.push({ role: 'assistant', content: raw, displayText: shown || undefined });
+          state.messages.push({
+            role: 'assistant',
+            content: raw,
+            displayText: shown || undefined,
+            think: result.think || undefined,
+          });
           hooks.trimHistory(state, budget.inputBudget);
           hooks.persist(ctx, state);
         }
@@ -211,6 +230,7 @@ export async function runCuckooJsTurn(input: {
         role: 'assistant',
         content: raw || '',
         displayText: visible || undefined,
+        think: result.think || undefined,
         internal: true,
       });
       hooks.trimHistory(state, budget.inputBudget);
@@ -226,7 +246,7 @@ export async function runCuckooJsTurn(input: {
         return { success: false, error: msg, code: 'tools_disabled' };
       }
 
-      const results: string[] = [];
+      const results: Array<{ success: boolean; output?: string; error?: string }> = [];
       for (const block of blocks) {
         if (controller.signal.aborted || hooks.uiDropped(state)) {
           return { success: false, error: '已停止', code: 'stopped' };
@@ -240,21 +260,20 @@ export async function runCuckooJsTurn(input: {
         if (controller.signal.aborted || hooks.uiDropped(state)) {
           return { success: false, error: '已停止', code: 'stopped' };
         }
+        const blockSuccess = !!exec.success && !hasNonZeroExit(exec.output);
         hooks.emit(ctx, {
           type: 'tool-end',
-          success: exec.success,
+          success: blockSuccess,
           output: exec.output,
           error: exec.error || '',
           code: preview,
         });
-        results.push(formatCuckooResult(exec));
+        results.push({ success: blockSuccess, output: exec.output, error: exec.error || '' });
       }
       // 同一轮可能有多块代码；合并成一条 user 消息，否则 3000 的续接逻辑
       // 只会把最后一条 user 结果发给 Quick，前面几块的结果会被丢掉。
       if (results.length > 0) {
-        const merged = results.length === 1
-          ? results[0]
-          : formatCuckooResult({ success: true, output: results.join('\n\n') }, '多块执行结果：');
+        const merged = results.length === 1 ? formatCuckooResult(results[0]) : formatCuckooBatch(results);
         state.messages.push({
           role: 'user',
           content: merged,
@@ -316,6 +335,17 @@ function formatError(err: any): string {
   return 'API 请求失败：' + ((err && err.message) || String(err));
 }
 
+/**
+ * bash/pwsh 工具非零退出不会抛异常，而是把 `[exit code: N]` 写进正文。
+ * 块级 success 不能只看 JS 脚本有没有跑完，否则 `node --test` 失败也会被
+ * 标成“成功”；这里把非零退出视为该块失败，供回填头与 UI 区分。
+ */
+function hasNonZeroExit(output: string | undefined): boolean {
+  const text = String(output || '');
+  const re = /\[exit code: ([1-9]\d*)\]/g;
+  return re.test(text);
+}
+
 /** 检查 cuckoo 围栏状态；空代码块闭合算 closed，半截代码算 unclosed。 */
 function cuckooFenceState(text: string): 'none' | 'closed' | 'unclosed' {
   let seen = false;
@@ -323,7 +353,7 @@ function cuckooFenceState(text: string): 'none' | 'closed' | 'unclosed' {
   let fenceLen = 0;
   for (const line of String(text || '').split(/\r?\n/)) {
     if (!inBlock) {
-      const m = line.match(/^[ \t]*(`{3,})\s*(cuckoo|cuckoo-js)\s*$/i);
+      const m = line.match(/^[ \t]*(`{3,})\s*(run|cuckoo|cuckoo-js)\s*$/i);
       if (m) {
         seen = true;
         inBlock = true;

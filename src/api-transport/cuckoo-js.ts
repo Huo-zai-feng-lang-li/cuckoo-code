@@ -8,6 +8,7 @@
 
 const CUCKOO_LANGS = new Set(['run', 'cuckoo', 'cuckoo-js']);
 const FENCE_RE = /^(`{3,})([A-Za-z0-9_-]*)\s*$/;
+const RESULT_MAX = 12000;
 
 /**
  * 提取所有已闭合的 ```run / ```cuckoo 代码块。
@@ -97,8 +98,50 @@ export function formatCuckooResult(
   const picked = prefix || pickPrefix();
   const body = result && result.success
     ? String(result.output || '(无输出)')
-    : 'ERROR: ' + String((result && result.error) || '工具执行失败');
-  return picked + '\n' + clipMiddle(body, 12000);
+    : String((result && result.output) || ('ERROR: ' + String((result && result.error) || '工具执行失败')));
+  return picked + '\n' + clipMiddle(body, RESULT_MAX);
+}
+
+/**
+ * 把同一轮的多块执行结果合并成一条 user 消息。
+ *
+ * 多块结果不能复用单块的随机前缀：一旦外层固定 success=true，某块失败也会被
+ * 包装成“跑完了”；而且逐块截断后再整体截断，会优先吃掉后面的块。这里改成
+ * 显式块号 + 逐块成败 + 按总预算分配正文空间，保证顺序和区分度。
+ * @param {Array<{success:boolean, output?:string, error?:string}>} results
+ * @returns {string}
+ */
+export function formatCuckooBatch(
+  results: Array<{ success: boolean; output?: string; error?: string }>,
+): string {
+  const list = Array.isArray(results) ? results : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) return formatCuckooResult(list[0]);
+
+  const total = list.length;
+  const okCount = list.filter((r) => r && r.success).length;
+  const title = '多块执行结果（共 ' + total + ' 块，成功 ' + okCount + ' 块，失败 ' + (total - okCount) + ' 块）：';
+  const headers = list.map((r, i) => '【第 ' + (i + 1) + '/' + total + ' 块 · ' + (r && r.success ? '成功' : '失败') + '】');
+  const fixed = title.length + 1
+    + headers.reduce((sum, h) => sum + h.length + 1, 0)
+    + 2 * (total - 1);
+  let bodyBudget = Math.max(120, Math.floor((RESULT_MAX - fixed) / total));
+  const render = () => {
+    const sections = list.map((r, i) => {
+      const body = r && r.success
+        ? String(r.output || '(无输出)')
+        : String((r && r.output) || ('ERROR: ' + String((r && r.error) || '工具执行失败')));
+      return headers[i] + '\n' + clipMiddle(body, bodyBudget);
+    });
+    return title + '\n' + sections.join('\n\n');
+  };
+  let out = render();
+  // 极端多块时 headers 本身占满预算：再压缩正文，不靠外层截断吃掉末尾块。
+  while (out.length > RESULT_MAX && bodyBudget > 40) {
+    bodyBudget = Math.max(40, bodyBudget - Math.max(8, Math.ceil((out.length - RESULT_MAX) / total)));
+    out = render();
+  }
+  return out;
 }
 
 /**
@@ -122,7 +165,8 @@ function pickPrefix(): string {
 
 function clipMiddle(text: string, max: number): string {
   if (text.length <= max) return text;
+  if (max <= 32) return text.slice(0, Math.max(0, max - 1)) + '…';
   const head = Math.floor(max * 0.45);
-  const tail = max - head - 24;
-  return text.slice(0, head) + '\n...[结果过长，已截断]...\n' + text.slice(-tail);
+  const tail = Math.max(0, max - head - 24);
+  return text.slice(0, head) + '\n...[结果过长，已截断]...\n' + (tail ? text.slice(-tail) : '');
 }
