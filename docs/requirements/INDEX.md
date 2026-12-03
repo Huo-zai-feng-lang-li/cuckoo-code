@@ -123,5 +123,7 @@
 | 130 | fix | [preload 控制台日志降噪（生产静默，保留错误）](./130-preload-console-noise.md) | done | master | 2026-11-24 |
 | 131 | feature | [API Key / OpenAI 兼容接入（保留网页 Provider 与窗口自动化）](./131-api-key-transport.md) | implemented | feat/131-api-key-transport | 2026-11-24 |
 | 132 | feature | [API 连接设置支持 xhigh / max 推理档位](./132-api-reasoning-effort-levels.md) | implemented | 未切分支（master 直接改） | 2026-11-29 |
+| 133 | refactor | [compaction 迁至 bridge 层并改为注入](./133-layering-compaction.md) | done | refactor/layering-compaction | 2026-12-02 |
+| 135 | fix | [cuckoo-js 回填协议健壮性（多块结构/退出码/思考/usage/停止）](./135-cuckoo-js-protocol-robustness.md) | done | refactor/layering-compaction | 2026-12-02 |
 
-共 118 个需求。
+共 120 个需求。

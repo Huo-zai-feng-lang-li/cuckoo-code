@@ -7,7 +7,6 @@ import { state } from './state.js';
 import { hideOverlay, showOverlay, renderHistory, commandHistory, showToast, hideFirstTimeDialog, updateMaskSendPause } from './panel.js';
 import { handleInitProject, renderSessions } from './session-list.js';
 import { sendToChat, onSendPause, cancelPendingSend } from './chat-input.js';
-import { runCompaction, checkPendingCompact, checkPendingInit, checkPendingSwitchShare, checkPendingTruncate } from '../session/compaction.js';
 import { renderWindowList, openWindowManager, closeWindowManager, handleGenerateDoc } from './panels/window-manager.js';
 import { loadMcpConfigToJson, renderMcpList, openMcpManager, closeMcpManager, handleMcpSave } from './panels/mcp-manager.js';
 import { openSettings, closeSettings, resetSettings, saveSettings } from './panels/settings.js';
@@ -23,6 +22,14 @@ let hooks: {
   onStream?: (cb: (ev: any) => void) => void;
   /** 工具开始执行（模型本轮输出已结束，正在跑工具）→ 用于清空 TPS 展示 */
   onToolStart?: (cb: () => void) => void;
+  /** bridge 侧压缩能力；overlay 不直接 import bridge 模块，避免反向依赖。 */
+  compaction?: {
+    runCompaction: (projectDir?: string) => Promise<void>;
+    checkPendingCompact: () => Promise<boolean>;
+    checkPendingInit: () => void;
+    checkPendingSwitchShare: () => Promise<boolean>;
+    checkPendingTruncate: () => Promise<boolean>;
+  };
 } = {};
 // 服务端权威 token 统计（由 bridge 经回调推送，不共享状态）
 let serverTokenUsage: any = null;
@@ -240,6 +247,27 @@ function getTokenForSession(sessionId: string | null): { context: number; cumula
 /** 由 bridge/entry 在初始化时注入 bridge 能力 */
 function wireEvents(h: typeof hooks): void {
   hooks = h;
+}
+
+/** 压缩动作统一走注入实现；未注入时安全降级，不能让点击按钮直接抛错。 */
+function runCompaction(dir?: string): Promise<void> {
+  return hooks.compaction ? hooks.compaction.runCompaction(dir) : Promise.resolve();
+}
+
+function checkPendingCompact(): Promise<boolean> {
+  return hooks.compaction ? hooks.compaction.checkPendingCompact() : Promise.resolve(false);
+}
+
+function checkPendingSwitchShare(): Promise<boolean> {
+  return hooks.compaction ? hooks.compaction.checkPendingSwitchShare() : Promise.resolve(false);
+}
+
+function checkPendingTruncate(): Promise<boolean> {
+  return hooks.compaction ? hooks.compaction.checkPendingTruncate() : Promise.resolve(false);
+}
+
+function checkPendingInit(): void {
+  if (hooks.compaction) hooks.compaction.checkPendingInit();
 }
 
 let eventsBound = false;

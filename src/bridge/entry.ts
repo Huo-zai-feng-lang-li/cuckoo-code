@@ -19,7 +19,7 @@ import * as settingsPanel from '../overlay/panels/settings.js';
 import { wireEvents } from '../overlay/events.js';
 import { getProviderByUrl } from '../providers/registry.js';
 import { startInterceptObserver, onInterceptedResponse, onTaskIdle, onStream, onToolCall, setSuppressAiNotification } from './intercept/observer.js';
-import { prepareSwitchShare, prepareTruncate } from '../session/compaction.js';
+import { prepareSwitchShare, prepareTruncate, runCompaction, checkPendingCompact, checkPendingInit, checkPendingSwitchShare, checkPendingTruncate } from './compaction.js';
 import { startRetryEngine } from './loop/retry.js';
 import { startSessionWatcher, startWatchdog, checkSessionChange } from './loop/watchdog.js';
 import { initSubagentIfNeeded } from './subagent.js';
@@ -128,6 +128,14 @@ wireEvents({
   onStream,
   // 工具开始执行 → 清空 TPS（overlay 侧的 onToolStart 只关心"开始"相位）
   onToolStart: (cb) => onToolCall((ev: any) => { if (ev && ev.phase === 'start') cb(); }),
+  // overlay 不直接 import bridge：压缩实现由 entry 注入，避免反向依赖。
+  compaction: {
+    runCompaction,
+    checkPendingCompact,
+    checkPendingInit,
+    checkPendingSwitchShare,
+    checkPendingTruncate,
+  },
 });
 
 // ========== 初始化 ==========

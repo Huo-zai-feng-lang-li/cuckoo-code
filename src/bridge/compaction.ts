@@ -19,10 +19,10 @@
  *    'cuckoo-idb-history-written' 事件
  */
 import { sendToChat } from '../overlay/chat-input.js';
-import { onInterceptedResponse } from '../bridge/intercept/observer.js';
+import { onInterceptedResponse } from './intercept/observer.js';
 import { showToast } from '../overlay/panel.js';
-import * as retryEngine from '../bridge/loop/retry.js';
-import * as watchdog from '../bridge/loop/watchdog.js';
+import * as retryEngine from './loop/retry.js';
+import * as watchdog from './loop/watchdog.js';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
