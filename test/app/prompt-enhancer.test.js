@@ -11,6 +11,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 
 const TMP = path.join(os.tmpdir(), 'cuckoo-enhancer-test');
 const FAKE_HOME = path.join(TMP, 'home');
@@ -53,6 +54,19 @@ const baseCfg = {
   contextRounds: 8,
   systemPrompt: '',
 };
+
+// ===== 网络栈回归 =====
+
+test('增强请求走统一 apiFetch（Electron net.fetch，复用系统代理/证书）', () => {
+  // 回归背景：0.10.256 主对话已切到 net.fetch，但增强器仍用裸 fetch（undici），
+  // 需要系统代理的网关下「增强失败：请求失败: fetch failed」。
+  // 纯 Node 下 apiFetch 回退到 globalThis.fetch，行为一致，无法用集成测试区分，
+  // 故钉住源码结构：必须 import apiFetch 且用它发请求，不得再裸调 fetch。
+  const src = readFileSync(new URL('../../src/app/prompt-enhancer.ts', import.meta.url), 'utf8');
+  assert.ok(/import\s*\{[^}]*apiFetch[^}]*\}\s*from\s*['"][^'"]*api-transport\/fetch-impl\.js['"]/.test(src),
+    '应从 fetch-impl 引入 apiFetch');
+  assert.ok(/await\s+apiFetch\(\)\s*\(endpoint/.test(src), '应使用 apiFetch() 发起增强请求');
+});
 
 // ===== 失败路径 =====
 

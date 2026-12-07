@@ -6,11 +6,12 @@
  *   - 只回填输入框，不自动发送
  *   - 失败不动原输入
  *
- * 依赖：ui-prefs（读配置）。纯 Node（fetch），可在测试中直接跑。
+ * 依赖：ui-prefs（读配置）、api-transport/fetch-impl（统一 fetch）。纯 Node（fetch），可在测试中直接跑。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { readPrefs, type PromptEnhancerConfig } from './ui-prefs.js';
+import { apiFetch } from '../api-transport/fetch-impl.js';
 
 export interface EnhanceHistoryItem {
   /** 'user' | 'assistant' */
@@ -149,7 +150,9 @@ export async function enhancePrompt(input: EnhanceInput, cfgOverride?: PromptEnh
     else ext.addEventListener('abort', onExtAbort, { once: true });
   }
   try {
-    const resp = await fetch(endpoint, {
+    // 走与主对话相同的网络栈：Electron net.fetch 复用系统代理与证书，
+    // 纯 Node（单测）下 apiFetch 自动回退 globalThis.fetch。
+    const resp = await apiFetch()(endpoint, {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + cfg.apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: cfg.model, messages, temperature: 0.3, max_tokens: 2000 }),
