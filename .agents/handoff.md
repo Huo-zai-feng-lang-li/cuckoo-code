@@ -1,6 +1,15 @@
-# 最新接续状态 (2026-11-24 12:00)
+# 最新接续状态 (2026-12-07)
 
-> 当前分支 `master`，版本 `0.10.250`，已合并并发布 Release `v0.10.250`（CI 成功）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.256`（需求 136），已合并并发布 Release `v0.10.256`。版本号任意位置禁含数字 4。
+
+## 需求 136：API 窗口并行子代理（0.10.256）
+
+- 目标：API Key / OpenAI 兼容窗口可直接 `runAgent` / `runAgents`，子代理 headless 执行，不再开隐藏网页窗口；并行改同项目安全、只读审计有干净证据。
+- 新增文件：`src/api-transport/subagent.ts`（headless 子代理运行器）、`src/api-transport/fetch-impl.ts`（net.fetch 统一）、`src/infra/file-lock.ts`（进程内文件锁）、`src/infra/agent-scope.ts`（写作用域）。
+- 关键改动：`app/subagent.ts` 按 `isApiTransportProvider` 分流到 `runApiAgentJob`（负 windowId 伪 ID + AbortController，复用并发池/进度表/取消）；`write`/`edit`/`deleteFile` 读改写加文件锁 + 作用域断言；`runAgent`/`runAgents` 新增 `files` 参数；`tool-loop.ts` `buildOpenAiTools(exclude)` + `executeApiToolCall` 支持 silent/extraParams/allowedTools；`client.ts` fetch 改 `apiFetch()`（Electron net.fetch，回退 globalThis.fetch）。
+- 生命周期：父会话 stop 先 `cancelSubagentsByParent` 再 `stopApiSession`；关窗取消该窗口全部 API 子代理。
+- 影响面结论：DS 网页窗口零影响（只加分支不改原路径）；封号风险不增加（API 子代理不开网页、并发仍按 profileId 分池 3 路）；写工具加锁对所有模式生效但毫秒级无感。
+- 遗留待定：`runtime.ts:223` `buildOpenAiTools()` 未 exclude `runAgent`/`runAgents`，API 主对话也能主动派子代理（如需收紧再补）。
 
 ## 核心进展
 
