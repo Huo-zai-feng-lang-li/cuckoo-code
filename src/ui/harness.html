@@ -4205,7 +4205,9 @@
     var count = typeof pauseCount === 'number' && pauseCount > 0 ? pauseCount : 1;
     var pauseSec = Math.max(1, Math.round(pauseDurationMs / 1000));
     var wait = typeof waitSec === 'number' ? waitSec : (sendStartAt > 0 ? Math.floor((Date.now() - sendStartAt) / 1000) : 0);
-    return '触发随机概率延迟 第<b>' + count + '</b>次 · 共<b>' + pauseSec + '秒</b> · 等待发送 <b>' + wait + '秒</b>';
+    // 压缩措辞：桌面宠物气泡宽度受窗口限制，长文案会折行成两坨，可读性差。
+    // 保留全部关键数字（第几次 / 共多久 / 已等），只缩短连接词与单位。
+    return '随机延迟 <b>' + count + '</b>次 · 共<b>' + pauseSec + '</b>s · 待发<b>' + wait + '</b>s';
   }
   function renderSendTick() {
     if (!statusText) { stopSendTick(); return; }

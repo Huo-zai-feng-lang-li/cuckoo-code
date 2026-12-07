@@ -42,7 +42,9 @@ let hoverTimer: ReturnType<typeof setInterval> | null = null;
 function boundsFor(petPx: number): { width: number; height: number } {
   const px = Math.max(48, Math.min(256, petPx || 96));
   return {
-    width: Math.max(220, Math.round(px * 1.9)),
+    // 宽度给足：状态气泡「随机延迟 N次 · 共Ns · 待发Ns」必须单行展示，
+    // 过窄会折行成两坨；下限 320px 也能容纳一般长文案。
+    width: Math.max(320, Math.round(px * 1.9)),
     // 宠物 + 头顶 34px 间隙 + 两层气泡（每层约 34px）+ 间距 9px + 内边距，
     // 留足避免高个动画（box.y=0）时气泡被窗口上边缘裁掉
     height: Math.round(px + 220),

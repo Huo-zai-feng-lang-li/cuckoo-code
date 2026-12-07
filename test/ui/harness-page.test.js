@@ -187,8 +187,8 @@ test('长暂停下排显示次数/总时长/等待秒数，不走等待发送旧
   const eventBody = script.slice(eventIdx, eventIdx + 600);
   assert.ok(eventBody.includes('pauseCount++'), '每次暂停开始应累计次数');
   assert.ok(/pauseDurationMs = payload\.active \? \(payload\.durationMs \|\| 0\) : 0;/.test(eventBody), '应记录本次暂停时长（毫秒）');
-  assert.ok(script.includes('触发随机概率延迟'), '下排文案应点明触发随机概率延迟');
-  assert.ok(script.includes('等待发送'), '下排应保留等待发送已走秒数');
+  assert.ok(script.includes('随机延迟'), '下排文案应点明随机延迟');
+  assert.ok(script.includes('待发'), '下排应保留等待发送已走秒数');
   const syncIdx = script.indexOf('function syncPet');
   const syncEnd = script.indexOf('\n  function ', syncIdx + 10);
   const syncBody = script.slice(syncIdx, syncEnd > 0 ? syncEnd : syncIdx + 1500);

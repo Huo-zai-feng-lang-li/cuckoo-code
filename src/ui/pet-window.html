@@ -40,11 +40,11 @@
      且窗口高度受限，尾巴容易落在宠物身上变成"菱形噪点"。 */
   #stage .ck-pet-bubbles::after { display: none !important; }
   #stage .ck-pet-bubble {
-    /* 宽度交给内容（受 max-width 约束）：用 max-content 不会换行，
-       超长文案会顶破窗口右边缘，表现为右侧没有内边距。 */
-    width: auto;
+    /* 单行展示：多一行数字掉到第二行会让气泡变高、还把 b 芯片挤到中间，
+       在桌面小窗里既不美观也难读。窗口宽度已在主进程给足（下限 320px）。 */
+    width: max-content;
     max-width: calc(100vw - 16px);
-    white-space: normal;
+    white-space: nowrap;
     text-align: center;
   }
 </style>
