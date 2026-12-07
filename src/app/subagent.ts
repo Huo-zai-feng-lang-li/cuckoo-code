@@ -9,6 +9,8 @@
 import * as windowState from './window.js';
 import { acquireAgentSlot, makeAgentReleaser, tryAcquireAgentSlot, cancelQueuedByParent } from './agent-semaphore.js';
 import { SUBAGENT_TIMEOUT_MS, GATEWAY_TIMEOUT_MS } from '../infra/timeouts.js';
+import { isApiTransportProvider } from '../api-transport/provider.js';
+import { runApiSubagent } from '../api-transport/subagent.js';
 
 type CreateWindowFn = (profile: any) => number;
 
@@ -33,6 +35,16 @@ const pending = new Map<number, (r: SubagentResult) => void>();
 
 /** 每个 profile 正在跑的子代理数量（用于远程消息拦截等） */
 const runningByProfile = new Map<string, number>();
+
+/** API headless 子代理作业：伪负 windowId → 取消句柄 */
+interface ApiAgentJob {
+  parentWindowId: number;
+  controller: AbortController;
+  reason?: 'cancelled' | 'timeout';
+  timer?: ReturnType<typeof setTimeout>;
+}
+const apiAgentJobs = new Map<number, ApiAgentJob>();
+let nextApiJobId = -100000;
 
 /** ===== 运行中子代理注册表（供壳页面展示进度）===== */
 export interface RunningSubagent {
@@ -125,6 +137,20 @@ export function cancelSubagentsByParent(parentWindowId: number, targetWindowId?:
   // 若不取消，前 3 个跑完后排队的照样会启动，用户的"停止"意图落空。
   // 指定 targetWindowId 时不取消排队（排队者没有 windowId，无法精确匹配目标）。
   let n = targetWindowId === undefined ? cancelQueuedByParent(parentWindowId) : 0;
+
+  // API headless 作业：没有窗口可销毁，走 AbortController；
+  // 立即从 running 表移除，等待中的 runApiSubagent 会在下一次信号检查时退出。
+  for (const [jobId, job] of Array.from(apiAgentJobs.entries())) {
+    if (job.parentWindowId !== parentWindowId) continue;
+    if (targetWindowId !== undefined && jobId !== targetWindowId) continue;
+    job.reason = 'cancelled';
+    if (job.timer) { try { clearTimeout(job.timer); } catch (_) { /* ignore */ } }
+    try { job.controller.abort(); } catch (_) { /* ignore */ }
+    apiAgentJobs.delete(jobId);
+    removeRunning(jobId);
+    n++;
+  }
+
   for (const [windowId, info] of Array.from(runningSubagents.entries())) {
     if (info.parentWindowId !== parentWindowId) continue;
     if (targetWindowId !== undefined && windowId !== targetWindowId) continue;
@@ -183,6 +209,77 @@ function waitForDone(windowId: number, timeoutMs: number): Promise<SubagentResul
 }
 
 /**
+ * API 窗口的 headless 子代理作业。
+ * 与网页子代理共用并发池、进度表、取消入口；不创建窗口。
+ */
+async function runApiAgentJob(opts: {
+  parentProfileId: string;
+  parentWindowId: number;
+  parentCtx: any;
+  agentName: string;
+  task: string;
+  systemPrompt: string;
+  tools?: string[];
+  maxTurns?: number;
+  files?: string[];
+  timeoutMs?: number;
+}): Promise<string> {
+  const timeoutMs = opts.timeoutMs || SUBAGENT_TIMEOUT_MS;
+  await acquireAgentSlot({ profileId: opts.parentProfileId, parentWindowId: opts.parentWindowId });
+  const releaseSlot = makeAgentReleaser(opts.parentProfileId);
+  const jobId = nextApiJobId--;
+  const controller = new AbortController();
+  const job: ApiAgentJob = { parentWindowId: opts.parentWindowId, controller };
+  apiAgentJobs.set(jobId, job);
+  incRunning(opts.parentProfileId);
+  registerRunning({
+    windowId: jobId,
+    parentWindowId: opts.parentWindowId,
+    agentName: opts.agentName,
+    task: opts.task,
+    timeoutMs,
+  });
+  job.timer = setTimeout(() => {
+    job.reason = 'timeout';
+    try { controller.abort(); } catch (_) { /* ignore */ }
+  }, timeoutMs);
+
+  try {
+    console.log('[子代理] API headless 启动 ' + opts.agentName + ' (job ' + jobId + ', 父窗口 ' + opts.parentWindowId + ')');
+    const result = await runApiSubagent({
+      ctx: opts.parentCtx,
+      agent: {
+        name: opts.agentName,
+        systemPrompt: opts.systemPrompt,
+        tools: opts.tools,
+        maxTurns: opts.maxTurns,
+      },
+      task: opts.task,
+      files: opts.files,
+      jobId,
+      signal: controller.signal,
+      onProgress: (patch) => updateRunning(jobId, patch as any),
+    });
+    updateRunning(jobId, { status: 'done', preview: (result.text || '').slice(0, 200) });
+    return result.partial ? '[子代理达到轮次上限，以下为部分结果]\n' + result.text : result.text;
+  } catch (err: any) {
+    const msg = job.reason === 'timeout'
+      ? '子代理执行超时'
+      : job.reason === 'cancelled'
+        ? '子代理已被用户取消'
+        : (err && err.message ? err.message : String(err));
+    updateRunning(jobId, { status: 'error', error: msg });
+    throw new Error(msg);
+  } finally {
+    if (job.timer) clearTimeout(job.timer);
+    apiAgentJobs.delete(jobId);
+    removeRunning(jobId);
+    decRunning(opts.parentProfileId);
+    releaseSlot();
+  }
+}
+
+/**
  * 运行一个子代理。
  * @param parentProfileId 父窗口 profile id（决定 partition）
  * @param agentName 代理名
@@ -200,16 +297,36 @@ export async function runAgent(opts: {
   systemPrompt: string;
   tools?: string[];
   maxTurns?: number;
+  /** 父代理声明的写作用域（文件或 dir/**）；API 子代理据此拒绝越界写入 */
+  files?: string[];
   timeoutMs?: number;
 }): Promise<string> {
+  // API 窗口没有网页、也不注入 bridge：在创建隐藏窗口之前直接走 headless 分支
+  const parentCtx = windowState.getWindowContext(opts.parentWindowId);
+  if (parentCtx && isApiTransportProvider(parentCtx.providerId)) {
+    return runApiAgentJob({
+      parentProfileId: opts.parentProfileId,
+      parentWindowId: opts.parentWindowId,
+      parentCtx,
+      agentName: opts.agentName,
+      task: opts.task,
+      systemPrompt: opts.systemPrompt,
+      tools: opts.tools,
+      maxTurns: opts.maxTurns,
+      files: opts.files,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
   if (!_createWindow || !_profileManager) throw new Error('子代理依赖未注入');
+  if (opts.files && opts.files.length > 0) {
+    throw new Error('files 写作用域目前只支持 API 模式；网页子代理请勿传 files');
+  }
   const timeoutMs = opts.timeoutMs || SUBAGENT_TIMEOUT_MS; // 默认 10 分钟
 
-  // 取父窗口的项目目录 + providerId（用于构建工具系统提示）
-  const parentCtx = windowState.getWindowContext(opts.parentWindowId);
+  // 取父窗口的项目目录（用于构建工具系统提示）
   const parentStore = parentCtx ? parentCtx.sessionStore : null;
   const projectDir = parentStore ? parentStore.state.selectedProjectDir : null;
-  const providerId = (parentCtx && parentCtx.providerId) || 'deepseek';
   // 父会话 ID（发起子代理的那个对话；为 null 时血缘记不了）
   const parentSessionId = (parentStore && parentStore.state && parentStore.state.currentSessionId) || null;
 

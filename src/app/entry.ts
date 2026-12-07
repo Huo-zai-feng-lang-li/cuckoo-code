@@ -78,7 +78,7 @@ import { waitForInitialPromptReceipt } from './ipc/initial-prompt-receipt.js';
 import { injectSemaphoreConfig } from './agent-semaphore.js';
 import * as taskManager from '../infra/task-manager.js';
 import { initRemote, stopRemote } from '../remote/manager.js';
-import { injectSubagentDeps, runAgent as runAgentImpl, runGatewayQuery as runGatewayQueryImpl } from './subagent.js';
+import { injectSubagentDeps, runAgent as runAgentImpl, runGatewayQuery as runGatewayQueryImpl, cancelSubagentsByParent } from './subagent.js';
 import { injectAgentRunner, injectSubagentChecker } from '../tools/impl/run-agent.js';
 import { injectGoalDonePusher } from '../tools/impl/goal-done.js';
 import { isSubagentWindow, pushGoalDone } from './goal.js';
@@ -927,6 +927,8 @@ function createWindow(profile: any) {
 
   mainWindow.on('closed', () => {
     sessionsToFlush.delete(winSession);
+    // 取消该窗口下所有子代理（含 API headless 作业），避免父窗口关闭后请求继续跑
+    try { cancelSubagentsByParent(mainWindow.id); } catch (_) { /* ignore */ }
     // API 会话：中止在途请求/工具，删除内存历史，避免关窗后请求继续写盘、Map 常驻
     try { disposeApiSession(profileData.id, mainWindow.id); } catch (_) { /* ignore */ }
     windowState.removeWindow(mainWindow.id);
@@ -1143,7 +1145,7 @@ injectSemaphoreConfig(() => {
   };
 });
 // 给 runAgent 工具注入执行器（tools 层不依赖 app）
-injectAgentRunner(async ({ agent, task, currentWindowId }: any) => {
+injectAgentRunner(async ({ agent, task, currentWindowId, files }: any) => {
   const ctx = windowState.getWindowContext(currentWindowId);
   if (!ctx) throw new Error('父窗口上下文不存在');
   return runAgentImpl({
@@ -1154,6 +1156,7 @@ injectAgentRunner(async ({ agent, task, currentWindowId }: any) => {
     systemPrompt: agent.systemPrompt,
     tools: agent.tools,
     maxTurns: agent.maxTurns,
+    files,
   });
 });
 // 给 runAgent 工具注入"是否子代理窗口"判定（防递归；tools 层不依赖 app）

@@ -2,6 +2,8 @@ import { Tool } from '../core/Tool.js';
 import type { ToolApiMeta } from '../core/Tool.js';
 import { ToolResult } from '../core/ToolResult.js';
 import { isProtectedPath } from '../../infra/protected-paths.js';
+import { withFileLock } from '../../infra/file-lock.js';
+import { assertWriteAllowed } from '../../infra/agent-scope.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -75,17 +77,21 @@ class DeleteFileTool extends Tool {
     const guard = isProtectedPath(absolutePath);
     if (guard) return ToolResult.error('删除失败: 目标路径受保护 — ' + guard);
 
+    // 子代理写作用域：越界直接拒绝
     try {
-      // 检查文件是否存在
-      await fs.promises.access(absolutePath, fs.constants.F_OK);
-      // 检查是否为文件（不是目录）
-      const stat = await fs.promises.stat(absolutePath);
-      if (!stat.isFile()) {
-        return ToolResult.error(`路径不是文件: ${absolutePath}`);
-      }
-      // 删除文件
-      await fs.promises.unlink(absolutePath);
-      return ToolResult.success({ message: `文件已删除: ${absolutePath}`, path: absolutePath });
+      assertWriteAllowed(params, absolutePath);
+      return await withFileLock(absolutePath, async () => {
+        // 检查文件是否存在
+        await fs.promises.access(absolutePath, fs.constants.F_OK);
+        // 检查是否为文件（不是目录）
+        const stat = await fs.promises.stat(absolutePath);
+        if (!stat.isFile()) {
+          return ToolResult.error(`路径不是文件: ${absolutePath}`);
+        }
+        // 删除文件
+        await fs.promises.unlink(absolutePath);
+        return ToolResult.success({ message: `文件已删除: ${absolutePath}`, path: absolutePath });
+      });
     } catch (err: any) {
       return ToolResult.error(`删除文件失败: ${err.message}`);
     }

@@ -14,18 +14,21 @@ import type { ApiToolCall, OpenAiTool } from './client.js';
 /** 单次工具输出最多回传给模型的字符数，防止 read 大文件把上下文撑爆 */
 const MAX_TOOL_OUTPUT_CHARS = 50000;
 
-/** API 模式没有网页附件通道，也没有可驱动网页的子代理链路：不暴露这些工具 */
-const API_UNSUPPORTED_TOOLS = new Set(['attachFile', 'runAgent', 'runAgents']);
+/** API 模式没有网页附件通道：不暴露附件工具。子代理已改为 headless 执行，可暴露 runAgent/runAgents */
+const API_UNSUPPORTED_TOOLS = new Set(['attachFile']);
 
 /**
  * 把已注册工具转成 OpenAI function calling 的 tools 数组。
  * 工具名、描述、JSON Schema 都直接复用 ToolRegistry，避免两套定义漂移。
+ * @param exclude 额外排除的工具名（子代理用于物理移除递归/父窗口副作用工具）
  */
-export function buildOpenAiTools(): OpenAiTool[] {
+export function buildOpenAiTools(exclude?: Iterable<string>): OpenAiTool[] {
+  const blocked = new Set<string>(API_UNSUPPORTED_TOOLS);
+  if (exclude) for (const name of exclude) blocked.add(name);
   const out: OpenAiTool[] = [];
   for (const d of registry.getDescriptions()) {
     if (!d || typeof d.name !== 'string' || !d.name) continue;
-    if (API_UNSUPPORTED_TOOLS.has(d.name)) continue;
+    if (blocked.has(d.name)) continue;
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(d.name)) continue;
     out.push({
       type: 'function',
@@ -87,6 +90,15 @@ export interface ApiToolExecution {
   error?: string;
 }
 
+export interface ApiToolCallOptions {
+  /** true 时不推送父窗口计划条（子代理不应产生父 UI 副作用） */
+  silent?: boolean;
+  /** 合并进工具参数的内部字段（如 __agentWriteScope / __agentDepth） */
+  extraParams?: Record<string, any>;
+  /** 允许执行的工具名；缺省表示按 API_UNSUPPORTED_TOOLS 校验 */
+  allowedTools?: Iterable<string>;
+}
+
 /**
  * 执行一个模型发起的工具调用。
  *
@@ -98,10 +110,17 @@ export async function executeApiToolCall(
   ctx: any,
   call: ApiToolCall,
   signal?: AbortSignal,
+  opts: ApiToolCallOptions = {},
 ): Promise<ApiToolExecution> {
   const name = (call && call.function && call.function.name) || '';
   if (!name) return { success: false, output: 'ERROR: 工具名为空', error: '工具名为空' };
-  if (API_UNSUPPORTED_TOOLS.has(name)) {
+  if (opts.allowedTools) {
+    const allowed = opts.allowedTools instanceof Set ? opts.allowedTools : new Set(opts.allowedTools);
+    if (!allowed.has(name)) {
+      const msg = '子代理不允许调用该工具：' + name;
+      return { success: false, output: 'ERROR: ' + msg, error: msg };
+    }
+  } else if (API_UNSUPPORTED_TOOLS.has(name)) {
     return { success: false, output: 'ERROR: API 模式不支持该工具：' + name, error: 'API 模式不支持该工具：' + name };
   }
   if (signal && signal.aborted) return { success: false, output: 'ERROR: 已停止', error: '已停止' };
@@ -139,13 +158,15 @@ export async function executeApiToolCall(
       ...parsed.value,
       projectDir,
       currentWindowId: windowId,
+      ...(opts.extraParams || {}),
     });
     if (signal && signal.aborted) {
       return { success: false, output: 'ERROR: 已停止', error: '已停止' };
     }
     // API 模式没有 JS 沙箱，todoWrite 的执行后收尾（读真相源→推计划条）在此补齐，
     // 与网页模式 execute-js 共用同一推送逻辑（内部按内容去重，非 todoWrite 调用不影响）。
-    pushPlanEvent(ctx, projectDir);
+    // 子代理调用静默执行，不能触发父窗口的计划条。
+    if (!opts.silent) pushPlanEvent(ctx, projectDir);
     const output = capOutput(stringifyResult(result));
     return {
       success: !!result.success,

@@ -3,6 +3,8 @@ import type { ToolApiMeta } from '../core/Tool.js';
 import { ToolResult } from '../core/ToolResult.js';
 import { normalizeLineEndings, detectLineEndings } from '../../infra/eol.js';
 import { isProtectedPath } from '../../infra/protected-paths.js';
+import { withFileLock } from '../../infra/file-lock.js';
+import { assertWriteAllowed } from '../../infra/agent-scope.js';
 import { checkReadableSize } from './read.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -232,50 +234,59 @@ class EditTool extends Tool {
       const guard = isProtectedPath(resolvedPath);
       if (guard) return ToolResult.error('编辑失败: 目标路径受保护 — ' + guard);
 
-      // 文件存在性与类型检查
-      if (!fs.existsSync(resolvedPath)) {
-        return ToolResult.error('文件不存在: ' + resolvedPath);
-      }
-      const stat = fs.statSync(resolvedPath);
-      if (!stat.isFile()) {
-        return ToolResult.error('不是文件: ' + resolvedPath);
-      }
+      // 子代理写作用域：越界直接拒绝
+      assertWriteAllowed(params, resolvedPath);
 
-      // 大小上限（修 A-007）：edit 同样全量读入，超限拒绝
-      const tooLarge = checkReadableSize(stat.size);
-      if (tooLarge) {
-        return ToolResult.error('编辑失败: ' + tooLarge);
-      }
-
-      // 读取原始内容，在 LF 世界匹配（oldString / newString 归一成 LF）
-      const raw = fs.readFileSync(resolvedPath, 'utf-8');
-      const content = normalizeLineEndings(raw);
-      const oldNorm = normalizeLineEndings(input.oldString);
-      const newNorm = normalizeLineEndings(input.newString);
-
-      const occurrences = countOccurrences(content, oldNorm);
-      if (occurrences === 0) {
-        return ToolResult.error('未找到要替换的文本，请检查 oldString 是否与文件内容精确匹配。文件路径: ' + resolvedPath);
-      }
-      if (occurrences > 1 && !input.replaceAll) {
-        return ToolResult.error('oldString 在文件中出现 ' + occurrences + ' 次。若要全部替换，请设置 replaceAll: true；若只替换其中一处，请提供更长的唯一片段（更多上下文）。');
-      }
-
-      // dry-run：只预览，不写文件
-      if (input.dryRun) {
-        console.log('[EditTool] dry-run 预览:', resolvedPath, '将替换', occurrences, '处');
-        return ToolResult.success(formatDryRunOutput(input.filePath, input.oldString, input.newString, occurrences, input.replaceAll));
-      }
-
-      // 写回：只改写命中区间，未编辑区域的行尾原样保留
-      const newContent = applyEditPreservingEol(raw, oldNorm, newNorm, input.replaceAll, detectLineEndings(raw));
-      fs.writeFileSync(resolvedPath, newContent, 'utf-8');
-
-      console.log('[EditTool] 已编辑:', resolvedPath, '替换', occurrences, '处');
-      return ToolResult.success(formatEditOutput(input.filePath, input.replaceAll, occurrences));
+      // 读 → 匹配 → 写 整体串行，避免并行子代理基于旧内容互相覆盖
+      return await withFileLock(resolvedPath, () => this.editLocked(resolvedPath, input));
     } catch (err: any) {
       return ToolResult.error('编辑文件失败: ' + err.message);
     }
+  }
+
+  /** 已持有文件锁后的实际编辑 */
+  private editLocked(resolvedPath: string, input: ReturnType<typeof parseEditArgs>): ToolResult {
+    // 文件存在性与类型检查
+    if (!fs.existsSync(resolvedPath)) {
+      return ToolResult.error('文件不存在: ' + resolvedPath);
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isFile()) {
+      return ToolResult.error('不是文件: ' + resolvedPath);
+    }
+
+    // 大小上限（修 A-007）：edit 同样全量读入，超限拒绝
+    const tooLarge = checkReadableSize(stat.size);
+    if (tooLarge) {
+      return ToolResult.error('编辑失败: ' + tooLarge);
+    }
+
+    // 读取原始内容，在 LF 世界匹配（oldString / newString 归一成 LF）
+    const raw = fs.readFileSync(resolvedPath, 'utf-8');
+    const content = normalizeLineEndings(raw);
+    const oldNorm = normalizeLineEndings(input.oldString);
+    const newNorm = normalizeLineEndings(input.newString);
+
+    const occurrences = countOccurrences(content, oldNorm);
+    if (occurrences === 0) {
+      return ToolResult.error('未找到要替换的文本，请检查 oldString 是否与文件内容精确匹配。文件路径: ' + resolvedPath);
+    }
+    if (occurrences > 1 && !input.replaceAll) {
+      return ToolResult.error('oldString 在文件中出现 ' + occurrences + ' 次。若要全部替换，请设置 replaceAll: true；若只替换其中一处，请提供更长的唯一片段（更多上下文）。');
+    }
+
+    // dry-run：只预览，不写文件
+    if (input.dryRun) {
+      console.log('[EditTool] dry-run 预览:', resolvedPath, '将替换', occurrences, '处');
+      return ToolResult.success(formatDryRunOutput(input.filePath, input.oldString, input.newString, occurrences, input.replaceAll));
+    }
+
+    // 写回：只改写命中区间，未编辑区域的行尾原样保留
+    const newContent = applyEditPreservingEol(raw, oldNorm, newNorm, input.replaceAll, detectLineEndings(raw));
+    fs.writeFileSync(resolvedPath, newContent, 'utf-8');
+
+    console.log('[EditTool] 已编辑:', resolvedPath, '替换', occurrences, '处');
+    return ToolResult.success(formatEditOutput(input.filePath, input.replaceAll, occurrences));
   }
 }
 

@@ -3,6 +3,8 @@ import type { ToolApiMeta } from '../core/Tool.js';
 import { ToolResult } from '../core/ToolResult.js';
 import { normalizeLineEndings, detectLineEndings, restoreLineEndings } from '../../infra/eol.js';
 import { isProtectedPath } from '../../infra/protected-paths.js';
+import { withFileLock } from '../../infra/file-lock.js';
+import { assertWriteAllowed } from '../../infra/agent-scope.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -104,42 +106,51 @@ class WriteTool extends Tool {
       const guard = isProtectedPath(resolvedPath);
       if (guard) return ToolResult.error('写入失败: 目标路径受保护 — ' + guard);
 
-      // 检查路径是否为目录
-      if (fs.existsSync(resolvedPath)) {
-        const stat = fs.statSync(resolvedPath);
-        if (stat.isDirectory()) {
-          return ToolResult.error('写入失败: 目标路径是目录，不是文件: ' + resolvedPath);
-        }
-      }
+      // 子代理写作用域：越界直接拒绝
+      assertWriteAllowed(params, resolvedPath);
 
-      // 判断是 create 还是 update（最小移植不读 before/after）
-      const exists = fs.existsSync(resolvedPath);
-      const operation = exists ? 'update' : 'create';
-
-      // 换行符策略（dsh 方案）：
-      //  - 已有文件：跟随其主导换行符（不改变文件风格）
-      //  - 新文件：LF
-      const contentLf = normalizeLineEndings(input.content);
-      let finalContent = contentLf;
-      if (exists) {
-        const lineEndings = detectLineEndings(fs.readFileSync(resolvedPath, 'utf-8'));
-        finalContent = restoreLineEndings(contentLf, lineEndings);
-      }
-
-      // 确保目录存在
-      const dir = path.dirname(resolvedPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-
-      // 写文件
-      fs.writeFileSync(resolvedPath, finalContent, 'utf-8');
-
-      console.log('[WriteTool] ' + (operation === 'create' ? 'Created' : 'Updated') + ':', resolvedPath);
-      return ToolResult.success(formatWriteOutput(input.filePath, operation));
+      // 读改写整体串行，避免并行子代理互相覆盖
+      return await withFileLock(resolvedPath, () => this.writeLocked(resolvedPath, input));
     } catch (err: any) {
       return ToolResult.error('写入文件失败: ' + err.message);
     }
+  }
+
+  /** 已持有文件锁后的实际写入 */
+  private writeLocked(resolvedPath: string, input: { filePath: string; content: string }): ToolResult {
+    // 检查路径是否为目录
+    if (fs.existsSync(resolvedPath)) {
+      const stat = fs.statSync(resolvedPath);
+      if (stat.isDirectory()) {
+        return ToolResult.error('写入失败: 目标路径是目录，不是文件: ' + resolvedPath);
+      }
+    }
+
+    // 判断是 create 还是 update（最小移植不读 before/after）
+    const exists = fs.existsSync(resolvedPath);
+    const operation = exists ? 'update' : 'create';
+
+    // 换行符策略（dsh 方案）：
+    //  - 已有文件：跟随其主导换行符（不改变文件风格）
+    //  - 新文件：LF
+    const contentLf = normalizeLineEndings(input.content);
+    let finalContent = contentLf;
+    if (exists) {
+      const lineEndings = detectLineEndings(fs.readFileSync(resolvedPath, 'utf-8'));
+      finalContent = restoreLineEndings(contentLf, lineEndings);
+    }
+
+    // 确保目录存在
+    const dir = path.dirname(resolvedPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    // 写文件
+    fs.writeFileSync(resolvedPath, finalContent, 'utf-8');
+
+    console.log('[WriteTool] ' + (operation === 'create' ? 'Created' : 'Updated') + ':', resolvedPath);
+    return ToolResult.success(formatWriteOutput(input.filePath, operation));
   }
 }
 

@@ -186,8 +186,8 @@ declare function injectJS(windowId: string, code: string): Promise<any>;
 
 // ================= Agent =================
 
-/** 把任务委派给一个子代理（独立上下文的 AI 对话）执行，返回子代理的最终结果摘要。适合大范围搜索/分析、独立子任务，避免污染当前上下文。同一时刻最多 3 个子代理在跑，超出会排队。 @param name 子代理名称（见系统提示词「可用子代理」章节） @param task 要委派的任务描述 @returns 子代理的最终文本结果 @throws 代理不存在、父窗口上下文缺失、执行超时或排队超时时抛出异常 */
-declare function runAgent(name: string, task: string): Promise<string>;
+/** 把任务委派给一个子代理（独立上下文的 AI 对话）执行，返回子代理的最终结果摘要。适合大范围搜索/分析、独立子任务，避免污染当前上下文。同一时刻最多 3 个子代理在跑，超出会排队。可通过 files 限定子代理只能改哪些文件。 @param name 子代理名称（见系统提示词「可用子代理」章节） @param task 要委派的任务描述 @param files 可选写作用域：文件路径或 dir/**；子代理越界写入会被拒绝。审计类任务不要传 @returns 子代理的最终文本结果 @throws 代理不存在、父窗口上下文缺失、执行超时或排队超时时抛出异常 */
+declare function runAgent(name: string, task: string, files?: string[]): Promise<string>;
 
 
 // ================= 附件上传 =================
@@ -198,8 +198,8 @@ declare function attachFile(filePath: string): Promise<{ fileName: string; size:
 
 // ================= Agent =================
 
-/** 并行委派多个子代理（每个独立上下文），全部完成后按顺序返回结果。适合多个互不依赖的子任务同时推进，比逐个 runAgent 快得多。同一时刻最多 3 个子代理在跑，超出的会排队等待（排队超时则报错）。 @param tasks 任务数组，每项 { name: 子代理名, task: 任务描述 } @returns 各子代理结果的汇总文本（按输入顺序） @throws tasks 为空或格式非法、父窗口上下文缺失或排队超时时抛出异常 */
-declare function runAgents(tasks: { name: string, task: string }[]): Promise<string>;
+/** 并行委派多个子代理（每个独立上下文），全部完成后按顺序返回结果。适合多个互不依赖的子任务同时推进，比逐个 runAgent 快得多。同一时刻最多 3 个子代理在跑，超出的会排队等待（排队超时则报错）。每个任务可用 files 声明写作用域；同批次作用域重叠会被拒绝。 @param tasks 任务数组，每项 { name: 子代理名, task: 任务描述, files?: 写作用域 } @returns 各子代理结果的汇总文本（按输入顺序） @throws tasks 为空或格式非法、作用域重叠、父窗口上下文缺失或排队超时时抛出异常 */
+declare function runAgents(tasks: { name: string, task: string, files?: string[] }[]): Promise<string>;
 
 
 // ================= MCP =================

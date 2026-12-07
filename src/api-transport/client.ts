@@ -7,6 +7,7 @@
 import { createFrameDecoder, parseSseBlock, extractOpenAiDelta } from './sse.js';
 import type { OpenAiToolCallDelta } from './sse.js';
 import type { ApiTransportConfig } from './config.js';
+import { apiFetch } from './fetch-impl.js';
 
 export interface ApiToolCall {
   id: string;
@@ -218,7 +219,7 @@ async function readErrorBody(res: Response): Promise<string> {
  * @throws {Error} 网络错误 / AbortError
  */
 export async function streamChat(opts: StreamChatOptions): Promise<StreamChatResult> {
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const fetchImpl = opts.fetchImpl || apiFetch();
   if (typeof fetchImpl !== 'function') throw new Error('当前运行环境没有 fetch');
   const maxRetries = Number.isFinite(opts.maxRetries as number) ? Math.max(0, opts.maxRetries as number) : 2;
   const timeoutMs = Number.isFinite(opts.timeoutMs as number) ? Math.max(1000, opts.timeoutMs as number) : 300000;
@@ -290,7 +291,7 @@ export async function cancelChatTurn(
   conversationId: string,
   opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<{ ok: boolean; status?: number; reason?: string }> {
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const fetchImpl = opts.fetchImpl || apiFetch();
   if (typeof fetchImpl !== 'function') throw new Error('当前运行环境没有 fetch');
   if (!conversationId) return { ok: false, reason: 'missing_conversation_id' };
   const url = new URL(config.endpoint);

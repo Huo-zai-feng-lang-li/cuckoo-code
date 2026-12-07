@@ -618,6 +618,8 @@ function registerHarnessIpc(): void {
     const ctx = findContext(event.sender);
     if (!ctx) return { success: false };
     if (isApiTransportProvider(ctx.providerId)) {
+      // API 子代理是 headless 作业，不受 stopApiSession 的父请求 abort 影响，先显式取消
+      try { cancelSubagentsByParent(ctx.win.id); } catch (_) { /* ignore */ }
       stopApiSession(ctx);
       return { success: true };
     }
