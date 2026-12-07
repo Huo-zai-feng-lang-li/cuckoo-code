@@ -1,6 +1,7 @@
 'use strict';
 import { test } from 'vitest';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { streamChat, mergeToolCallDelta, retryDelayMs, cancelChatTurn } from '../../src/api-transport/client.js';
 
 function sseResponse(chunks, init) {
@@ -262,6 +263,14 @@ test('工具定义会进入请求体，未传工具时不出现', async () => {
   captured = null;
   await streamChat({ config: CONFIG, messages: [{ role: 'user', content: 'hi' }], fetchImpl });
   assert.equal(JSON.parse(captured.body).tools, undefined);
+});
+
+test('默认总超时为 10 分钟，覆盖深度思考长时间不出字', async () => {
+  const src = readFileSync(new URL('../../src/api-transport/client.ts', import.meta.url), 'utf8');
+  assert.ok(
+    /const timeoutMs = Number\.isFinite\(opts\.timeoutMs as number\) \? Math\.max\(1000, opts\.timeoutMs as number\) : 600000;/.test(src),
+    '默认总超时应为 600000ms（10 分钟）',
+  );
 });
 
 test('总超时会抛 ApiTimeoutError，不会伪装成用户取消', async () => {
