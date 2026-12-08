@@ -265,11 +265,11 @@ test('工具定义会进入请求体，未传工具时不出现', async () => {
   assert.equal(JSON.parse(captured.body).tools, undefined);
 });
 
-test('默认总超时为 10 分钟，覆盖深度思考长时间不出字', async () => {
+test('默认总超时为 30 分钟，覆盖 64K 输出的慢模型', async () => {
   const src = readFileSync(new URL('../../src/api-transport/client.ts', import.meta.url), 'utf8');
   assert.ok(
-    /const timeoutMs = Number\.isFinite\(opts\.timeoutMs as number\) \? Math\.max\(1000, opts\.timeoutMs as number\) : 600000;/.test(src),
-    '默认总超时应为 600000ms（10 分钟）',
+    /const timeoutMs = Number\.isFinite\(opts\.timeoutMs as number\) \? Math\.max\(1000, opts\.timeoutMs as number\) : 1800000;/.test(src),
+    '默认总超时应为 1800000ms（30 分钟）',
   );
 });
 

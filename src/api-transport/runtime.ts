@@ -16,8 +16,9 @@ import { streamChat, ApiRequestError, ApiTimeoutError, cancelChatTurn } from './
 import type { ApiChatMessage, ApiToolCall, ApiUsage } from './client.js';
 import { buildOpenAiTools, executeApiToolCall, formatToolCall } from './tool-loop.js';
 import { buildApiSystemPrompt, buildCuckooApiSystemPrompt } from './system-prompt.js';
-import { estimateJsonTokens, resolveContextBudget, trimMessagesToBudget, estimateMessageTokens, estimateTokens } from './context.js';
+import { estimateJsonTokens, resolveContextBudget, splitTurns, trimMessagesToBudget, estimateMessageTokens, estimateTokens } from './context.js';
 import type { ContextBudget } from './context.js';
+import { buildExtractiveSummary, buildSummaryMessages, isSummaryMessage, mergeSummaryIntoSystem, planCompaction, SUMMARY_PREFIX, SUMMARY_OUTPUT_TOKENS, splitLeadingSystems } from './compaction.js';
 import { loadApiSessionSnapshot, saveApiSession, clearApiSession, createApiSession, setActiveApiSession, deleteApiSession, listApiSessions, getActiveApiSessionId, deriveSessionTitle, pruneProfileAttachments, setApiSessionProjectDir } from './session-store.js';
 import { saveIncomingAttachments, materializeMessages } from './attachments.js';
 import type { IncomingAttachment, StoredAttachment } from './attachments.js';
@@ -47,6 +48,10 @@ interface SessionState {
   disposed?: boolean;
   /** 累计 usage（网关返回才累计） */
   usageTotal: ApiUsage;
+  /** 本用户轮是否已自动压缩过：同一轮最多压一次，防工具循环里连续摘要 */
+  compactedThisTurn?: boolean;
+  /** 本用户轮是否已提示过裁剪，避免工具循环里刷屏 */
+  trimNoticeShown?: boolean;
 }
 
 export type ApiSendCode = 'empty' | 'not_configured' | 'request_failed' | 'stopped' | 'tools_disabled' | 'rounds_limit' | 'attachments_disabled' | 'mode_mismatch';
@@ -158,6 +163,12 @@ function emit(ctx: any, payload: any): void {
 }
 
 function ensureSystemMessage(state: SessionState, prompt: string, key: string): void {
+  // 理论上摘要永远在首条 system 之后；坏了也不能把摘要当基础提示词替换掉。
+  if (state.messages.length > 0 && isSummaryMessage(state.messages[0])) {
+    state.messages.unshift({ role: 'system', content: prompt });
+    state.systemKey = key;
+    return;
+  }
   if (state.messages.length > 0 && state.messages[0].role === 'system' && state.systemKey === key) return;
   if (state.messages.length > 0 && state.messages[0].role === 'system') {
     state.messages[0] = { role: 'system', content: prompt };
@@ -171,12 +182,151 @@ function ensureSystemMessage(state: SessionState, prompt: string, key: string): 
  * 按上下文预算裁剪历史，只从 user 边界切，避免把 assistant(tool_calls) 与 tool
  * 结果切成孤儿。长度上限只是防御性兜底，不是主要裁剪依据。
  */
-function trimHistory(state: SessionState, budget: number): void {
+function trimHistory(state: { messages: ApiChatMessage[] }, budget: number): void {
   if (state.messages.length > MAX_HISTORY_MESSAGES) {
-    const system = state.messages[0] && state.messages[0].role === 'system' ? state.messages[0] : null;
-    state.messages = system ? [system, ...state.messages.slice(-MAX_HISTORY_MESSAGES + 1)] : state.messages.slice(-MAX_HISTORY_MESSAGES);
+    // 摘要消息也是 system，不能按“只留第一条 system”裁掉。
+    const { systems, body } = splitLeadingSystems(state.messages);
+    const capacity = Math.max(1, MAX_HISTORY_MESSAGES - systems.length);
+    // 只从 user 边界切；按条数硬 slice 可能把 assistant(tool_calls) 和 tool 切开，
+    // 请求会因孤儿 tool 直接 400。一轮都放不下时宁可超条数，也不制造非法历史。
+    const turns = splitTurns(body);
+    let firstKept = turns.length;
+    let kept = 0;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (kept + turns[i].length > capacity) break;
+      kept += turns[i].length;
+      firstKept = i;
+    }
+    if (turns.length > 0 && firstKept < turns.length) {
+      state.messages = [...systems, ...([] as ApiChatMessage[]).concat(...turns.slice(firstKept))];
+    } else if (turns.length > 0 && body.length > capacity) {
+      // 正常路径最后一轮是新 user，至少能放下一条；此分支只防御“最后一轮本身超上限”的异常历史：
+      // 保留全部完整轮，宁可超条数，也不在这里切出孤儿工具消息。
+      state.messages = [...systems, ...([] as ApiChatMessage[]).concat(...turns)];
+    }
   }
   if (budget > 0) state.messages = trimMessagesToBudget(state.messages, budget);
+}
+
+/**
+ * 裁剪历史并把“丢了多少条”显式告诉用户。
+ * 旧实现静默丢最旧轮次，用户只会看到对话突然变短，不知道任务上下文已经缺失。
+ */
+function trimHistoryWithNotice(
+  ctx: any,
+  state: { messages: ApiChatMessage[]; trimNoticeShown?: boolean },
+  budget: number,
+  compacted: boolean,
+  reason: 'budget' | 'count' = 'budget',
+): void {
+  const before = state.messages.length;
+  // 条数上限是硬上限；即使调用方没显式传 count（cuckoo-js 的通用裁剪入口），
+  // 只要裁剪前已经超过 500 条，提示就必须说“条数上限”，不能误报成上下文窗口超限。
+  const overCount = before > MAX_HISTORY_MESSAGES;
+  trimHistory(state, budget);
+  const dropped = before - state.messages.length;
+  if (dropped <= 0) return;
+  if (state.trimNoticeShown) return;
+  state.trimNoticeShown = true;
+  const text = (reason === 'count' || overCount)
+    ? '历史消息超过 ' + MAX_HISTORY_MESSAGES + ' 条上限，已丢弃 ' + dropped
+      + ' 条较早消息（可能含工具结果），任务可能不完整。请新建对话，或把任务拆小。'
+    : (compacted ? '压缩后上下文仍超限' : '上下文超限') + '，已丢弃 ' + dropped
+      + ' 条较早消息（可能含工具结果），任务可能不完整。可在“API 设置”里调大上下文窗口，或把任务拆小。';
+  emit(ctx, { type: 'notice', text });
+}
+
+const SUMMARY_TIMEOUT_MS = 300000;
+const SUMMARY_MAX_CHARS = 12000;
+
+/** 把摘要文本落成一条 system 消息，替换旧轮次并持久化。 */
+function installCompactionSummary(
+  ctx: any,
+  state: SessionState,
+  plan: NonNullable<ReturnType<typeof planCompaction>>,
+  text: string,
+  headline: string,
+  extra = '',
+): void {
+  const summaryMessage: ApiChatMessage = {
+    role: 'system',
+    compaction: 'summary',
+    content: SUMMARY_PREFIX + '\n' + text
+      + '\n（更早的原文已压缩；最近 ' + plan.recentTurns + ' 轮保留原文）',
+  };
+  const { systems } = splitLeadingSystems(state.messages);
+  const baseSystems = systems.filter((m) => !isSummaryMessage(m));
+  state.messages = [...baseSystems, summaryMessage, ...plan.recentMessages];
+  state.compactedThisTurn = true;
+  persist(ctx, state);
+  const after = Math.max(0, plan.totalTokens - plan.oldTokens + estimateTokens(text));
+  emit(ctx, {
+    type: 'notice',
+    text: headline + '：' + plan.oldTurns + ' 轮旧对话（约 '
+      + plan.oldTokens + ' → ' + after + ' tokens），最近 ' + plan.recentTurns + ' 轮保留原文。' + extra,
+  });
+}
+
+/**
+ * 接近预算时把旧轮次摘要掉。成功返回 true；失败/关闭/不满足阈值返回 false，
+ * 由调用方继续走原来的裁剪逻辑，保证本轮请求不会被摘要故障阻断。
+ */
+async function maybeCompactContext(
+  ctx: any,
+  state: SessionState,
+  opts: ApiRuntimeOptions,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (opts.toolMode !== 'native' || opts.connection.autoCompact === false) return false;
+  if (state.compactedThisTurn) return false;
+  const plan = planCompaction(state.messages, { inputBudget: opts.budget.inputBudget });
+  if (!plan) return false;
+
+  emit(ctx, { type: 'status', text: '上下文接近上限，正在压缩旧对话…', busy: true });
+  try {
+    const contextWindow = Math.max(8192, Number(opts.connection.contextWindow) || 8192);
+    const summaryOutput = Math.max(1024, Math.min(SUMMARY_OUTPUT_TOKENS, Math.floor(contextWindow * 0.25)));
+    const result = await streamChat({
+      config: opts.config,
+      messages: buildSummaryMessages(plan, contextWindow),
+      signal,
+      maxOutputTokens: summaryOutput,
+      timeoutMs: SUMMARY_TIMEOUT_MS,
+      usageReporting: 'off',
+    });
+    // 用户在摘要请求期间点了“停止”：streamChat 可能因 finish_reason 后主动 cancel reader
+    // 而正常返回（不抛 AbortError）。此时若继续落盘，会把用户已放弃的历史悄悄改掉。
+    if (signal.aborted) return false;
+    const text = String(result.text || '').trim().slice(0, SUMMARY_MAX_CHARS);
+    if (text.length < 40) {
+      throw new Error(result.finishReason === 'length' ? '摘要输出被截断且内容不足' : '模型未返回摘要正文');
+    }
+    installCompactionSummary(
+      ctx,
+      state,
+      plan,
+      text,
+      '已自动压缩模型摘要',
+      result.finishReason === 'length' ? ' 摘要达到输出上限，可能不完整。' : '',
+    );
+    emit(ctx, { type: 'status', text: '模型思考中…', busy: true });
+    return true;
+  } catch (err: any) {
+    if (signal.aborted) return false;
+    // 纯思考模型可能把预算烧在 reasoning 上、正文为空；用本地抽取摘要兜底，
+    // 不能直接退回“丢最旧轮次”，否则长任务会悄悄丢掉关键路径和未完成项。
+    const fallback = buildExtractiveSummary(plan);
+    installCompactionSummary(
+      ctx,
+      state,
+      plan,
+      fallback,
+      '模型摘要失败，已用本地抽取摘要',
+      ' 模型错误：' + ((err && err.message) || String(err)),
+    );
+    emit(ctx, { type: 'status', text: '模型思考中…', busy: true });
+    return true;
+  }
 }
 
 /**
@@ -333,7 +483,7 @@ export function truncateApiHistory(ctx: any, userIndexFromEnd: number): {
   const st = getState(ctx);
   const fromEnd = Number.isInteger(userIndexFromEnd) && userIndexFromEnd >= 0 ? userIndexFromEnd : -1;
   if (fromEnd < 0) return { success: false, error: 'bad-index' };
-  const system = st.messages.filter((m) => m.role === 'system');
+  const system = st.messages.filter((m) => m.role === 'system' && !isSummaryMessage(m));
   const nonSystem = st.messages.filter((m) => m.role !== 'system');
   let seen = 0;
   let cut = -1;
@@ -370,7 +520,7 @@ export function importApiHistory(ctx: any, items: any[]): { success: boolean; im
     mapped.push({ role: item.t, content: text.length > 6000 ? text.slice(0, 6000) + '\n…[历史记录已截断]' : text, displayText: text });
   }
   if (!mapped.length) return { success: true, imported: false };
-  const system = existing.find((m) => m.role === 'system');
+  const system = existing.find((m) => m.role === 'system' && !isSummaryMessage(m));
   const extra = existing.filter((m) => m.role !== 'system');
   st.messages = [
     ...(system ? [system] : []),
@@ -570,6 +720,8 @@ function prepareApiTurn(
   stored: StoredAttachment[],
 ): void {
   ensureSystemMessage(state, opts.systemPrompt, opts.systemKey);
+  state.compactedThisTurn = false;
+  state.trimNoticeShown = false;
   const shown = typeof displayText === 'string' && displayText.trim() ? displayText.trim() : content;
   state.messages.push({
     role: 'user',
@@ -577,7 +729,9 @@ function prepareApiTurn(
     displayText: shown || undefined,
     attachments: stored.length ? stored : undefined,
   });
-  trimHistory(state, opts.budget.inputBudget);
+  // native 模式先留给每轮请求前的自动摘要；这里只做极端条数兜底，避免摘要前丢旧轮。
+  if (opts.toolMode === 'cuckoo-js') trimHistoryWithNotice(ctx, state, opts.budget.inputBudget, false);
+  else if (state.messages.length > MAX_HISTORY_MESSAGES) trimHistoryWithNotice(ctx, state, 0, false, 'count');
   persist(ctx, state);
   emit(ctx, { type: 'ai-state', generating: true });
   // 模型响应阶段统一三态：还没出字 = 思考中；onText 起由 harness 的 onStream 切到输出中。
@@ -687,7 +841,13 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
       state: st,
       controller,
       runtime: opts,
-      hooks: { emit, persist, trimHistory, uiDropped },
+      hooks: {
+        emit,
+        persist,
+        // cuckoo-js 的内部工具轮也会裁剪历史；走带提示的入口，避免静默丢上下文。
+        trimHistory: (state, budget) => trimHistoryWithNotice(ctx, state, budget, false),
+        uiDropped,
+      },
     });
   }
 
@@ -710,11 +870,13 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
       // 每轮工具循环开始 = 模型基于（上轮工具结果）继续思考；出字后由 harness 的 onStream 接管为输出中。
       emit(ctx, { type: 'status', text: '模型思考中…', busy: true });
 
-      trimHistory(st, budget.inputBudget);
-      const requestMessages = await materializeMessages(
+      const compacted = await maybeCompactContext(ctx, st, opts, controller.signal);
+      if (controller.signal.aborted) return { success: false, error: '已停止', code: 'stopped' };
+      trimHistoryWithNotice(ctx, st, budget.inputBudget, compacted || !!st.compactedThisTurn);
+      const requestMessages = mergeSummaryIntoSystem(await materializeMessages(
         st.messages,
         opts.connection.vision && !st.visionUnsupported ? 8 : 0,
-      );
+      ));
       const requestOptions = {
         config,
         tools,
@@ -771,9 +933,9 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
             ? '上游网关不支持图片内容块（400），已自动去掉图片、改为纯文本重试；本次图片没有进入模型上下文。'
             : '上游拒绝带图片的请求（400），已自动去掉图片重试；未禁用后续图片输入。',
         });
-        const textOnly = await materializeMessages(st.messages, 0, {
+        const textOnly = mergeSummaryIntoSystem(await materializeMessages(st.messages, 0, {
           zeroImagePlaceholder: '[图片未发送：上游网关拒绝图片输入（400），本轮对话没有图片内容，不能描述或猜测图片内容]',
-        });
+        }));
         result = await streamChat({ ...requestOptions, messages: textOnly });
       }
       if (controller.signal.aborted || uiDropped(st)) return { success: false, error: '已停止', code: 'stopped' };
@@ -803,10 +965,17 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
 
       lastText = result.text || '';
       const calls: ApiToolCall[] = Array.isArray(result.toolCalls) ? result.toolCalls : [];
+      // 上游按 max_tokens 截断时 finish_reason=length；不提示的话界面看起来就是
+      // “自己停了”，用户无法判断是模型结束还是额度用尽。
+      if (result.finishReason === 'length') {
+        emit(ctx, {
+          type: 'notice',
+          text: '输出达到上限（' + budget.outputReserve + ' tokens），本轮回复被截断。可在“API 设置”里调高最大输出，或把任务拆小。',
+        });
+      }
       if (calls.length === 0) {
         if (lastText) {
           st.messages.push({ role: 'assistant', content: lastText });
-          trimHistory(st, budget.inputBudget);
           persist(ctx, st);
         }
         emit(ctx, { type: 'stream', think: result.think || '', text: lastText, finished: true });
@@ -838,7 +1007,6 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
       pendingCalls = calls;
       completedToolIds.clear();
       st.messages.push(assistant);
-      trimHistory(st, budget.inputBudget);
       persist(ctx, st);
 
       for (const call of calls) {
@@ -862,7 +1030,6 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
       }
       pendingAssistant = null;
       pendingCalls = [];
-      trimHistory(st, budget.inputBudget);
     }
 
     const msg = '工具调用超过最大轮数（' + maxToolRounds + '），已停止。可在“API 设置”里调大轮数（上限 500），或把任务拆小。';

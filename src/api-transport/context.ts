@@ -104,8 +104,13 @@ function cost(messages: ApiChatMessage[]): number {
   return messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
 }
 
-/** 从 user 边界开始把消息切成轮次，保证 assistant(tool_calls) 与 tool 不被切开 */
-function splitTurns(messages: ApiChatMessage[]): ApiChatMessage[][] {
+/** 估算一组消息的 token 总数（含 role/工具/附件开销）。 */
+export function estimateMessagesTokens(messages: ApiChatMessage[]): number {
+  return (Array.isArray(messages) ? messages : []).reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+}
+
+/** 从 user 边界开始把消息切成轮次，保证 assistant(tool_calls) 与 tool 不被切开。 */
+export function splitTurns(messages: ApiChatMessage[]): ApiChatMessage[][] {
   const turns: ApiChatMessage[][] = [];
   let current: ApiChatMessage[] | null = null;
   for (const m of messages) {
@@ -154,12 +159,18 @@ function truncateLatestTurn(turn: ApiChatMessage[], budget: number): ApiChatMess
  */
 export function trimMessagesToBudget(messages: ApiChatMessage[], budget: number): ApiChatMessage[] {
   if (!Array.isArray(messages) || messages.length === 0) return [];
-  const system = messages[0] && messages[0].role === 'system' ? messages[0] : null;
-  const body = system ? messages.slice(1) : messages;
+  // 摘要消息可能让 system 不止一条；所有前导 system 都必须保留，否则摘要会丢。
+  const systems: ApiChatMessage[] = [];
+  let start = 0;
+  while (start < messages.length && messages[start] && messages[start].role === 'system') {
+    systems.push(messages[start]);
+    start++;
+  }
+  const body = messages.slice(start);
   const totalCost = cost(messages);
   if (totalCost <= budget) return messages.slice();
 
-  let remaining = Math.max(0, budget - (system ? estimateMessageTokens(system) : 0));
+  let remaining = Math.max(0, budget - cost(systems));
   const turns = splitTurns(body);
   const selected: ApiChatMessage[][] = [];
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -173,6 +184,6 @@ export function trimMessagesToBudget(messages: ApiChatMessage[], budget: number)
   if (picked.length === 0 && turns.length > 0) {
     picked = truncateLatestTurn(turns[turns.length - 1], Math.max(64, remaining));
   }
-  const out = system ? [system, ...picked] : picked;
+  const out = [...systems, ...picked];
   return out.length ? out : messages.slice(-1);
 }

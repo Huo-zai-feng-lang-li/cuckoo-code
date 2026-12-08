@@ -125,5 +125,11 @@
 | 132 | feature | [API 连接设置支持 xhigh / max 推理档位](./132-api-reasoning-effort-levels.md) | implemented | 未切分支（master 直接改） | 2026-11-29 |
 | 133 | refactor | [compaction 迁至 bridge 层并改为注入](./133-layering-compaction.md) | done | refactor/layering-compaction | 2026-12-02 |
 | 135 | fix | [cuckoo-js 回填协议健壮性（多块结构/退出码/思考/usage/停止）](./135-cuckoo-js-protocol-robustness.md) | done | refactor/layering-compaction | 2026-12-02 |
+| 137 | fix | [最大输出放宽到 64K 与总超时 30 分钟](./137-max-output-64k.md) | done | fix/137-max-output-64k | 2026-12-08 |
+| 138 | doc | [API 模式最优配置与上下文策略](./138-api-context-policy.md) | done | fix/137-max-output-64k | 2026-12-08 |
+| 139 | feature | [API 模型元数据自动回填与新窗口继承连接](./139-api-model-meta-autofill.md) | done | fix/137-max-output-64k | 2026-12-08 |
+| 140 | feature | [API 模式自动上下文摘要](./140-auto-compaction.md) | done | feat/140-auto-compaction | 2026-12-08 |
+| 141 | fix | [API 模式任务结束补完成通知](./141-api-task-notification.md) | done | feat/141-api-task-notification | 2026-12-08 |
+| 142 | fix | [API 子代理工具轮数跟随父代理配置](./142-subagent-follow-parent-rounds.md) | done | feat/142-subagent-follow-parent-rounds | 2026-12-08 |
 
-共 120 个需求。
+共 126 个需求。

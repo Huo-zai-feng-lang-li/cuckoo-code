@@ -91,6 +91,65 @@ test('API 子代理使用独立上下文、按 agent 工具白名单过滤并回
   assert.equal(messages[3].content, 'tool-ok');
 });
 
+/**
+ * 需求 142：子代理工具轮数跟随父代理配置（与上下文窗口/最大输出同一继承策略）。
+ * 旧实现用独立常量 DEFAULT_MAX_ROUNDS=20 / HARD_MAX_ROUNDS=50，
+ * 导致主代理设 300 轮时子代理仍只有 20，且 maxTurns:100 被静默压到 50。
+ */
+async function runWithRounds(agentOverrides, connectionOverrides, stopAfter) {
+  let rounds = 0;
+  await runApiSubagent({
+    ctx: makeCtx(),
+    agent: { name: 'a', tools: ['read'], ...agentOverrides },
+    task: 't',
+    jobId: -9,
+    signal: new AbortController().signal,
+  }, {
+    readConnectionImpl: () => ({ connection: connection(connectionOverrides) }),
+    buildToolsImpl: () => [tool('read')],
+    buildSystemPromptImpl: () => 'SYSTEM',
+    buildEvidenceImpl: async () => 'EVIDENCE',
+    streamChatImpl: async () => {
+      rounds++;
+      // 超过 stopAfter 轮后返回最终答复，避免用例真跑满 500 轮
+      if (rounds > stopAfter) return { text: 'stop', think: '', finishReason: 'stop', toolCalls: [] };
+      return {
+        text: 'r' + rounds,
+        think: '',
+        finishReason: 'tool_calls',
+        toolCalls: [{ id: 'c' + rounds, type: 'function', function: { name: 'read', arguments: '{}' } }],
+      };
+    },
+    executeToolImpl: async () => ({ success: true, output: 'ok' }),
+  });
+  return rounds;
+}
+
+test('未声明 maxTurns 时轮数跟随父代理 maxToolRounds（不再是固定 20）', async () => {
+  const rounds = await runWithRounds({}, { maxToolRounds: 30 }, 100);
+  assert.equal(rounds, 30, '父代理配 30 轮 → 跑满 30 轮');
+});
+
+test('父代理配置较大时子代理不再被旧硬顶 50 压制', async () => {
+  const rounds = await runWithRounds({}, { maxToolRounds: 60 }, 100);
+  assert.equal(rounds, 60, '应允许 60 轮（旧实现会被 50 截断）');
+});
+
+test('agent 声明的 maxTurns 优先于父代理配置', async () => {
+  const rounds = await runWithRounds({ maxTurns: 3 }, { maxToolRounds: 200 }, 100);
+  assert.equal(rounds, 3, 'maxTurns=3 应生效，不受父代理 200 影响');
+});
+
+test('maxTurns 超过 500 时被钳到 500（与主代理上限一致）', async () => {
+  const rounds = await runWithRounds({ maxTurns: 9999 }, { maxToolRounds: 150 }, 60);
+  assert.equal(rounds, 61, '截止在 stopAfter=60 之后一轮，证明未被旧硬顶 50 卡住');
+});
+
+test('父代理未配置 maxToolRounds 时回退 150', async () => {
+  const rounds = await runWithRounds({}, {}, 160);
+  assert.equal(rounds, 150, '未配置应回退父代理默认 150');
+});
+
 test('轮次用尽返回 partial，并标注不完整', async () => {
   let rounds = 0;
   const result = await runApiSubagent({

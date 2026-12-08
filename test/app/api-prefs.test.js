@@ -49,10 +49,66 @@ test('每个窗口可以独立配置 Base URL / Key / 模型 / 上下文窗口',
   assert.equal(ui.getApiConnection(prefs, 'win-a').contextWindow, 524288);
   assert.equal(ui.getApiConnection(prefs, 'win-b').model, 'model-b');
   assert.equal(ui.getApiConnection(prefs, 'win-b').apiKey, 'key-b');
-  // 其它窗口仍走全局默认，不能串 Key
+  // 新窗口继承“上次保存的连接”，不再是全局默认；但绝不能串 Key
   const other = ui.getApiConnection(prefs, 'win-c');
-  assert.equal(other.baseUrl, 'http://global/v1');
+  assert.equal(other.baseUrl, 'http://b/v1');
+  assert.equal(other.model, 'model-b');
   assert.equal(other.apiKey, '');
+});
+
+test('新窗口继承上次连接的非敏感字段，不继承 Key / 显示名 / 窗口指令', () => {
+  ui.setApiConnection('win-a', {
+    baseUrl: 'http://a/v1',
+    apiKey: 'secret-a',
+    model: 'model-a',
+    contextWindow: 960000,
+    maxOutputTokens: 64000,
+    label: 'DeepAI DS',
+    systemPrompt: '只在当前窗口用',
+  });
+  const conn = ui.getApiConnection(ui.readPrefs(), 'win-b');
+  assert.equal(conn.baseUrl, 'http://a/v1');
+  assert.equal(conn.contextWindow, 960000);
+  assert.equal(conn.maxOutputTokens, 64000);
+  assert.equal(conn.apiKey, '');
+  assert.equal(conn.label, '');
+  assert.equal(conn.systemPrompt, '');
+  // 落盘也不留 Key
+  const raw = JSON.parse(fs.readFileSync(path.join(tmp, 'ui-prefs.json'), 'utf8'));
+  assert.equal(raw.apiTransport.lastUsed.apiKey, '');
+});
+
+test('升级后没有 lastUsed 时，用最后一个 profile 兜底继承', () => {
+  ui.writePrefs({
+    apiTransport: {
+      byProfile: {
+        a: { baseUrl: 'http://a/v1', model: 'model-a', contextWindow: 111111, apiKey: 'key-a' },
+        b: { baseUrl: 'http://b/v1', model: 'model-b', contextWindow: 222222, apiKey: 'key-b' },
+      },
+    },
+  });
+  const conn = ui.getApiConnection(ui.readPrefs(), 'win-new');
+  assert.equal(conn.baseUrl, 'http://b/v1');
+  assert.equal(conn.model, 'model-b');
+  assert.equal(conn.contextWindow, 222222);
+  assert.equal(conn.apiKey, '');
+});
+
+test('默认上下文 960000、最大输出 64000', () => {
+  const conn = ui.getApiConnection(ui.readPrefs(), 'win-new');
+  assert.equal(conn.contextWindow, 960000);
+  assert.equal(conn.maxOutputTokens, 64000);
+});
+
+test('默认工具轮数 150', () => {
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-new').maxToolRounds, 150);
+});
+
+test('自动压缩默认开启，可关闭并持久化', () => {
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-new').autoCompact, true);
+  ui.setApiConnection('win-a', { autoCompact: false });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').autoCompact, false);
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-b').autoCompact, false, '新窗口继承上次连接');
 });
 
 test('工具轮数上限放宽到 500，超出钳制', () => {
@@ -60,6 +116,15 @@ test('工具轮数上限放宽到 500，超出钳制', () => {
   assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').maxToolRounds, 500);
   ui.setApiConnection('win-a', { maxToolRounds: 0 });
   assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').maxToolRounds, 1);
+});
+
+test('最大输出支持到 64K，低于下限与超过上限都钳制', () => {
+  ui.setApiConnection('win-a', { maxOutputTokens: 64000 });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').maxOutputTokens, 64000);
+  ui.setApiConnection('win-a', { maxOutputTokens: 128000 });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').maxOutputTokens, 64000);
+  ui.setApiConnection('win-a', { maxOutputTokens: 100 });
+  assert.equal(ui.getApiConnection(ui.readPrefs(), 'win-a').maxOutputTokens, 256);
 });
 
 test('未显式关闭时默认启用图片输入', () => {
@@ -98,6 +163,7 @@ test('渲染进程只能看到 Key 已配置标记，拿不到明文', () => {
   assert.equal(safe.apiTransport.apiKey, '');
   assert.equal(safe.apiTransport.byProfile['win-a'].apiKey, '');
   assert.equal(safe.apiTransport.byProfile['win-a'].hasApiKey, true);
+  assert.equal(safe.apiTransport.lastUsed.apiKey, '');
   assert.notEqual(JSON.stringify(safe), JSON.stringify(ui.readPrefs()));
 });
 

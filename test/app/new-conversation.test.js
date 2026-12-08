@@ -75,6 +75,28 @@ test('resetConversation 清掉各类会话级状态', () => {
   }
 });
 
+test('新对话后输入框要拿到焦点（不能同步 focus 后被打断）', () => {
+  const body = bodyFrom(HARNESS_HTML, 'function resetConversation(', 3000);
+  // 必须在 reset 尾部走 focusComposer()，而不是裸 input.focus()：
+  // 同一 tick 里 refreshApiSessionList() 会重建列表，且 composer 可能还 display:none，
+  // 同步 focus() 会静默失败，用户看到的就是"新建对话后输入框没焦点"。
+  assert.ok(body.includes('focusComposer()'), 'resetConversation 结束后应调用 focusComposer()');
+  assert.ok(
+    /function focusComposer\s*\(/.test(HARNESS_HTML),
+    '应有 focusComposer：等输入框可见后再聚焦，藏起时不硬聚焦'
+  );
+  const fn = bodyFrom(HARNESS_HTML, 'function focusComposer(', 1400);
+  assert.ok(/getClientRects/.test(fn), '应以真实布局可见性判断能否聚焦');
+  assert.ok(/requestAnimationFrame/.test(fn), '不可见时应下一帧重试，而非放弃');
+  assert.ok(/input\.focus\(\)/.test(fn), '可见时最终要真正聚焦输入框');
+});
+
+test('composer 由隐藏转可见时补一次聚焦（needInit 解除后）', () => {
+  const body = bodyFrom(HARNESS_HTML, 'function applyHarnessState(', 1600);
+  assert.ok(body.includes('wasHidden'), '应记录切换前的隐藏状态');
+  assert.ok(body.includes('focusComposer()'), '由隐藏变可见后应补聚焦');
+});
+
 test('clearTransientState 清掉附件与提示（否则会跟到下一条消息）', () => {
   const body = bodyFrom(HARNESS_HTML, 'function clearTransientState()');
   assert.ok(/pendingFiles\s*=\s*\[\]/.test(body), '应清空待发送附件');

@@ -46,6 +46,7 @@ import { readPrefs, writePrefs, getApiConnection, setApiConnection, type PromptE
 import { enhancePrompt } from '../prompt-enhancer.js';
 import { cancelSubagentsByParent } from '../subagent.js';
 import { setPetState } from '../pet-window.js';
+import { notifyAiTaskDone } from './renderer.js';
 
 /**
  * 桌面宠物当前的「驱动窗口」id。
@@ -529,6 +530,12 @@ function registerHarnessIpc(): void {
       const files = payload && payload.files;
       const displayText = payload && payload.displayText;
       const result = await sendApiMessage(ctx, text, Array.isArray(files) ? files : [], typeof displayText === 'string' ? displayText : undefined);
+      // API 模式任务结束补完成通知：与网页模式（bridge 拦截 → show-ai-notification）一致。
+      // 轮数耗尽/工具关闭是“任务被截断”，也要通知；用户主动停止/报错不通知，避免切窗口时被噪声打扰。
+      const taskEnded = result.success || result.code === 'rounds_limit' || result.code === 'tools_disabled';
+      if (taskEnded) {
+        try { notifyAiTaskDone(ctx, result.text || result.error); } catch (_) { /* ignore */ }
+      }
       if (requestId) {
         try {
           const hv = (ctx as any).harnessView;
@@ -683,12 +690,23 @@ function registerHarnessIpc(): void {
         : Array.isArray(json && json.models) ? json.models
           : Array.isArray(json) ? json : [];
       const models: string[] = [];
+      const modelMeta: Record<string, { maxInputTokens?: number; maxOutputTokens?: number }> = {};
       for (const item of raw) {
         const id = typeof item === 'string' ? item : (item && (item.id || item.model || item.name));
         const s = String(id || '').trim();
-        if (s && !models.includes(s)) models.push(s);
+        if (!s) continue;
+        if (!models.includes(s)) models.push(s);
+        // /v1/models 可带模型真实上限（Agent2API 会返回）；给设置页按模型自动回填。
+        if (item && typeof item === 'object') {
+          const meta: { maxInputTokens?: number; maxOutputTokens?: number } = {};
+          const input = Number((item as any).max_input_tokens);
+          const output = Number((item as any).max_output_tokens);
+          if (Number.isFinite(input) && input > 0) meta.maxInputTokens = Math.round(input);
+          if (Number.isFinite(output) && output > 0) meta.maxOutputTokens = Math.round(output);
+          if (Object.keys(meta).length) modelMeta[s] = meta;
+        }
       }
-      return { success: true, models, defaultModel: models[0] || '' };
+      return { success: true, models, defaultModel: models[0] || '', modelMeta };
     } catch (err: any) {
       const msg = err && err.name === 'AbortError' ? '获取模型列表超时' : ((err && err.message) || String(err));
       return { success: false, models: [], error: msg };

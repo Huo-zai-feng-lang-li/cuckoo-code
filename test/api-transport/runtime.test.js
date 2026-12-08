@@ -57,6 +57,7 @@ vi.mock('../../src/app/ui-prefs.js', () => ({
     maxToolRounds: 2,
     contextWindow: 131072,
     maxOutputTokens: 8192,
+    autoCompact: h.autoCompact !== false,
     reasoningEffort: 'auto',
     vision: true,
     systemPrompt: '',
@@ -120,6 +121,88 @@ function makeCtx() {
 function toolCall(id, name) {
   return { id, type: 'function', function: { name, arguments: '{}' } };
 }
+
+test('finish_reason=length 时提示输出被截断，不再静默停止', async () => {
+  const ctx = { ...makeCtx(), profileId: 'length-notice' };
+  h.streamImpl = async () => ({ text: '半截回答', think: '', finishReason: 'length', toolCalls: [] });
+  const { sendApiMessage } = await import('../../src/api-transport/runtime.js');
+  const r = await sendApiMessage(ctx, '写一篇长文');
+  assert.equal(r.success, true);
+  const notice = h.sent.find((e) => e.type === 'notice');
+  assert.ok(notice, '应发出截断提示');
+  assert.match(notice.text, /输出达到上限/);
+  assert.ok(h.sent.some((e) => e.type === 'assistant-done' && e.text === '半截回答'));
+});
+
+test('上下文超限裁剪时提示丢弃条数，不再静默', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  for (let i = 0; i < 10; i++) {
+    h.loadMessages.push({ role: 'user', content: '旧问题' + i + '：' + '旧'.repeat(6000) });
+    h.loadMessages.push({ role: 'assistant', content: '旧回答' + i + '：' + '答'.repeat(6000) });
+  }
+  h.streamImpl = async () => ({ text: 'done', think: '', finishReason: 'stop', toolCalls: [] });
+  const ctx = { ...makeCtx(), profileId: 'trim-notice' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '继续当前任务');
+    assert.equal(r.success, true);
+    const notice = h.sent.find((e) => e.type === 'notice' && /已丢弃 \d+ 条较早消息/.test(e.text));
+    assert.ok(notice, '裁剪必须给用户可见提示：' + JSON.stringify(h.sent.filter((e) => e.type === 'notice')));
+  } finally {
+    h.autoCompact = undefined;
+    h.loadMessages = [];
+    h.savedMessages = null;
+  }
+});
+
+test('历史超过 500 条时从 user 边界裁剪，不产生孤儿工具消息', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  for (let i = 0; i < 200; i++) {
+    h.loadMessages.push({ role: 'user', content: '旧任务' + i });
+    h.loadMessages.push({
+      role: 'assistant',
+      content: null,
+      tool_calls: [toolCall('call-' + i, 'read_file')],
+    });
+    h.loadMessages.push({ role: 'tool', tool_call_id: 'call-' + i, content: 'ok' });
+  }
+  let requestMessages = null;
+  h.streamImpl = async (args) => {
+    // 测试里的 materializeMessages 是直通 mock，返回的是 st.messages 本体；
+    // 响应后 runtime 会往 st.messages 追加 assistant，这里必须先快照，否则
+    // 断言拿到的是“请求 + 回复”501 条，误判成裁剪失效。
+    requestMessages = args.messages.slice();
+    return { text: 'done', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  const ctx = { ...makeCtx(), profileId: 'trim-count' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '继续当前任务');
+    assert.equal(r.success, true);
+    assert.ok(requestMessages, '应发出模型请求');
+    assert.equal(requestMessages[0].role, 'system');
+    assert.equal(requestMessages[1].role, 'user', '不能以 assistant/tool 开头');
+    const notice = h.sent.find((e) => e.type === 'notice' && /500 条上限/.test(e.text));
+    assert.ok(notice, '500 条上限裁剪也要给准确提示：' + JSON.stringify(h.sent.filter((e) => e.type === 'notice')));
+    assert.ok(requestMessages.length <= 500, '条数上限应生效，实际 ' + requestMessages.length + ' roles=' + requestMessages.map((m) => m.role).join(','));
+    // 每条 tool 都必须能找到前面的 assistant.tool_calls，否则网关会 400。
+    const seenCalls = new Set();
+    for (const m of requestMessages) {
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+        for (const c of m.tool_calls) seenCalls.add(c.id);
+      }
+      if (m.role === 'tool') assert.ok(seenCalls.has(m.tool_call_id), 'tool 结果缺少对应 assistant');
+    }
+  } finally {
+    h.autoCompact = undefined;
+    h.loadMessages = [];
+    h.savedMessages = null;
+  }
+});
 
 test('停止/抢占时补齐缺失 tool 结果，下一轮历史不会出现孤儿 assistant.tool_calls', async () => {
   const ctx = makeCtx();
@@ -451,4 +534,126 @@ test('API 截断到不存在的消息返回失败，不写盘', async () => {
   const r = runtime.truncateApiHistory(ctx, 9);
   assert.equal(r.success, false);
   assert.equal(h.savedMessages, null);
+});
+
+test('接近上下文上限时先用当前模型摘要旧轮次，再发主请求', async () => {
+  h.toolMode = 'native';
+  h.loadMessages = [];
+  for (let i = 0; i < 8; i++) {
+    h.loadMessages.push({ role: 'user', content: '旧问题' + i + '：' + '旧'.repeat(6000) });
+    h.loadMessages.push({ role: 'assistant', content: '旧回答' + i + '：' + '答'.repeat(6000) });
+  }
+  h.savedMessages = null;
+  let summaryRequest = null;
+  let finalRequest = null;
+  let streamCalls = 0;
+  h.streamImpl = async (opts) => {
+    streamCalls++;
+    if (String(opts.messages[0] && opts.messages[0].content).includes('上下文压缩器')) {
+      summaryRequest = opts;
+      return {
+        text: '目标：继续测试自动压缩。已完成：旧对话已整理，保留了关键文件 a.ts 和命令 npm test。关键决策：先摘要再请求。未完成：继续实现。下一步：继续实现并验证。',
+        think: '',
+        finishReason: 'stop',
+        toolCalls: [],
+      };
+    }
+    finalRequest = opts;
+    return { text: 'done', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  const ctx = { ...makeCtx(), profileId: 'auto-compact-runtime' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  const r = await runtime.sendApiMessage(ctx, '继续当前任务');
+  assert.equal(r.success, true);
+  assert.equal(streamCalls, 2, '应先摘要一次，再正常请求一次');
+  assert.equal(summaryRequest.tools, undefined, '摘要请求不能带工具');
+  assert.equal(summaryRequest.maxOutputTokens, 16000);
+  assert.ok(h.sent.some((e) => e.type === 'notice' && /已自动压缩/.test(e.text)));
+  const summary = h.savedMessages.find((m) => m.role === 'system' && m.compaction === 'summary');
+  assert.ok(summary, '压缩后的历史必须包含 summary system');
+  assert.match(summary.content, /【较早对话的压缩摘要】/);
+  // 需求 140：最近至少 6 轮保留原文（旧实现只留 5 轮，已修正）
+  const keptUsers = h.savedMessages.filter((m) => m.role === 'user').length;
+  assert.ok(keptUsers >= 6, `最近轮次应保留原文 >= 6 轮，实际 ${keptUsers}`);
+  const systems = finalRequest.messages.filter((m) => m.role === 'system');
+  assert.equal(systems.length, 1, '请求前摘要要合并进首条 system');
+  assert.match(systems[0].content, /【较早对话的压缩摘要】/);
+  h.loadMessages = [];
+  h.savedMessages = null;
+});
+
+test('摘要请求期间用户点停止：拿到结果也不得落盘（防静默改历史）', async () => {
+  h.toolMode = 'native';
+  h.loadMessages = [];
+  for (let i = 0; i < 8; i++) {
+    h.loadMessages.push({ role: 'user', content: '旧问题' + i + '：' + '旧'.repeat(6000) });
+    h.loadMessages.push({ role: 'assistant', content: '旧回答' + i + '：' + '答'.repeat(6000) });
+  }
+  h.savedMessages = null;
+  const before = h.loadMessages.map((m) => m.content).join('|');
+  const ctx = { ...makeCtx(), profileId: 'compact-aborted' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+
+  let releaseSummary = null;
+  h.streamImpl = async (opts) => {
+    if (String(opts.messages[0] && opts.messages[0].content).includes('上下文压缩器')) {
+      // 模拟真实竞态：摘要请求已拿到结果，但用户在返回前点了停止。
+      // client.ts 在 finish_reason 后会主动 cancel reader，因此是「正常返回」而非抛 AbortError。
+      await new Promise((resolve) => { releaseSummary = resolve; });
+      return {
+        text: '这段摘要不应该被写进历史。' + '摘要正文'.repeat(200),
+        think: '',
+        finishReason: 'stop',
+        toolCalls: [],
+      };
+    }
+    return { text: 'done', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+
+  const pending = runtime.sendApiMessage(ctx, '继续当前任务');
+  while (!releaseSummary) await new Promise((r) => setTimeout(r, 5));
+  runtime.stopApiSession(ctx);
+  releaseSummary();
+
+  const r = await pending;
+  assert.equal(r.success, false);
+  assert.equal(r.code, 'stopped');
+  const leaked = h.savedMessages && h.savedMessages.find((m) => m.role === 'system' && m.compaction === 'summary');
+  assert.ok(!leaked, '停止后不得把摘要写进历史');
+  if (h.savedMessages) {
+    // finally 会补缺失的 tool 结果属正常；这里只关心原对话没有被摘要改写/丢弃
+    const joined = h.savedMessages.map((m) => m.content).join('|');
+    assert.ok(joined.includes('旧问题7：'), '停止后原始对话必须原样保留，不能被摘要替换');
+    assert.ok(!joined.includes('这段摘要不应该被写进历史'), '摘要正文不得落盘');
+  }
+  h.loadMessages = [];
+  h.savedMessages = null;
+});
+
+test('摘要模型失败时用本地抽取摘要兜底，不直接丢旧轮次', async () => {
+  h.toolMode = 'native';
+  h.loadMessages = [];
+  for (let i = 0; i < 8; i++) {
+    h.loadMessages.push({ role: 'user', content: '旧问题' + i + '：修改 D:\\work\\src\\runtime.ts，' + '旧'.repeat(6000) });
+    h.loadMessages.push({ role: 'assistant', content: '旧回答' + i + '：执行 npm run typecheck，' + '答'.repeat(6000) });
+  }
+  let streamCalls = 0;
+  h.streamImpl = async () => {
+    streamCalls++;
+    if (streamCalls === 1) throw new Error('模型无正文');
+    return { text: 'done', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  const ctx = { ...makeCtx(), profileId: 'auto-compact-fallback' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  const r = await runtime.sendApiMessage(ctx, '继续当前任务');
+  assert.equal(r.success, true);
+  assert.equal(streamCalls, 2, '摘要失败后仍要发主请求');
+  assert.ok(h.sent.some((e) => e.type === 'notice' && /本地抽取摘要/.test(e.text)));
+  const summary = h.savedMessages.find((m) => m.role === 'system' && m.compaction === 'summary');
+  assert.ok(summary);
+  assert.match(summary.content, /本地抽取摘要/);
+  assert.match(summary.content, /runtime\.ts/);
+  assert.match(summary.content, /npm run typecheck/);
+  h.loadMessages = [];
+  h.savedMessages = null;
 });

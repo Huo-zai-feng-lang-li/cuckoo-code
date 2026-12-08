@@ -44,8 +44,10 @@ export const SUBAGENT_EXCLUDED_TOOLS = new Set([
 
 const MAX_RESULT_CHARS = 12_000;
 const MAX_INLINE_DIFF_CHARS = 8_000;
-const DEFAULT_MAX_ROUNDS = 20;
-const HARD_MAX_ROUNDS = 50;
+/** 父代理未配置时的兜底轮数（与 ui-prefs DEFAULTS.apiTransport.maxToolRounds 一致）。 */
+const FALLBACK_MAX_ROUNDS = 150;
+/** 轮数钳制上限（与主代理 maxToolRounds 的 1~500 保持一致）。 */
+const MAX_ROUNDS_LIMIT = 500;
 
 export interface ApiSubagentAgent {
   name: string;
@@ -288,9 +290,14 @@ export async function runApiSubagent(
     build: buildPrompt,
   });
 
+  // 工具轮数跟随父代理：与上下文窗口 / 最大输出一样，子代理继承父窗口的 API 连接配置。
+  // 优先级：agent 声明的 maxTurns → 父代理 maxToolRounds → 兜底 150，最后钳到 1~500。
+  const parentRounds = Number(connection.maxToolRounds) > 0
+    ? Math.round(Number(connection.maxToolRounds))
+    : FALLBACK_MAX_ROUNDS;
   const maxRounds = Math.max(
     1,
-    Math.min(HARD_MAX_ROUNDS, Number(req.agent.maxTurns) > 0 ? Math.round(Number(req.agent.maxTurns)) : DEFAULT_MAX_ROUNDS)
+    Math.min(MAX_ROUNDS_LIMIT, Number(req.agent.maxTurns) > 0 ? Math.round(Number(req.agent.maxTurns)) : parentRounds)
   );
   let messages: ApiChatMessage[] = [
     { role: 'system', content: system },

@@ -65,6 +65,8 @@ coverage/
 
 # archify 生成的图表产物（本地生成，不进仓库）
 .archify/
+# archify 图表输出目录（可自定义命名，同样属本地生成产物）
+archify-project-map/
 
 # 自定义 Provider 文件（各人私有，不进仓库）
 custom-providers/

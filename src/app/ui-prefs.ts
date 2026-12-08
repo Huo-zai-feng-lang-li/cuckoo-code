@@ -139,22 +139,25 @@ export type ApiToolMode = 'native' | 'cuckoo-js';
 export const API_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ApiReasoningEffort = 'auto' | typeof API_REASONING_EFFORTS[number];
 
-export interface ApiTransportPrefs {
-  /** 旧版全局默认 Base URL（新窗口未单独配置时继承） */
+/** 单个窗口实际使用的连接配置（不含按窗口索引） */
+export interface ApiConnectionPrefs {
+  /** OpenAI 兼容 Base URL（含 /v1） */
   baseUrl: string;
-  /** 旧版全局默认 Key（新窗口未单独配置时继承） */
+  /** API Key；本地无鉴权网关可为空 */
   apiKey: string;
-  /** 旧版全局默认模型 */
+  /** 模型名 */
   model: string;
   /** 是否把 Cuckoo 工具以 OpenAI tools 暴露给模型（默认开） */
   toolsEnabled: boolean;
   /** 工具调用模式；native 兼容 OpenAI tools，cuckoo-js 给网页模型写代码块 */
   toolMode: ApiToolMode;
-  /** 单轮用户消息最多工具往返次数（1~500，默认 64） */
+  /** 上下文接近上限时自动摘要旧对话（默认开；仅 native 模式） */
+  autoCompact: boolean;
+  /** 单轮用户消息最多工具往返次数（1~500，默认 150） */
   maxToolRounds: number;
-  /** 模型上下文窗口（tokens；不同厂商/Key 可不同，默认 131072） */
+  /** 模型上下文窗口（tokens；不同厂商/Key 可不同，默认 960000） */
   contextWindow: number;
-  /** 单次回复最大输出 tokens（默认 8192） */
+  /** 单次回复最大输出 tokens（默认 64000） */
   maxOutputTokens: number;
   /** 推理强度；auto 表示不下发 reasoning_effort */
   reasoningEffort: ApiReasoningEffort;
@@ -166,11 +169,14 @@ export interface ApiTransportPrefs {
   label: string;
   /** 是否请求 usage 统计：auto=跟随网关，on=强制，off=不请求 */
   usageReporting: 'auto' | 'on' | 'off';
-  /** 按窗口（profile）隔离的连接配置；未配置的窗口继承上面的全局默认 */
-  byProfile: Record<string, ApiConnectionPrefs>;
 }
 
-export type ApiConnectionPrefs = Omit<ApiTransportPrefs, 'byProfile'>;
+export interface ApiTransportPrefs extends ApiConnectionPrefs {
+  /** 按窗口（profile）隔离的连接配置；未配置的窗口继承 lastUsed，再回退到全局默认 */
+  byProfile: Record<string, ApiConnectionPrefs>;
+  /** 最近一次保存的连接（永不含 Key）；新窗口按它继承，避免每次回到 8192 */
+  lastUsed?: ApiConnectionPrefs;
+}
 
 
 export interface UiPrefs {
@@ -217,9 +223,10 @@ const DEFAULTS: UiPrefs = {
     model: '',
     toolsEnabled: true,
     toolMode: 'native',
-    maxToolRounds: 64,
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
+    autoCompact: true,
+    maxToolRounds: 150,
+    contextWindow: 960000,
+    maxOutputTokens: 64000,
     reasoningEffort: 'auto',
     vision: true,
     systemPrompt: '',
@@ -326,6 +333,7 @@ function normApiConnection(raw: any, fallback?: ApiConnectionPrefs): ApiConnecti
     model: typeof r.model === 'string' ? r.model.trim() : d.model,
     toolsEnabled: r.toolsEnabled !== false,
     toolMode: r.toolMode === 'cuckoo-js' ? 'cuckoo-js' : 'native',
+    autoCompact: typeof r.autoCompact === 'boolean' ? r.autoCompact : d.autoCompact !== false,
     maxToolRounds: Number.isFinite(rounds)
       ? Math.max(1, Math.min(500, Math.round(rounds)))
       : d.maxToolRounds,
@@ -333,7 +341,7 @@ function normApiConnection(raw: any, fallback?: ApiConnectionPrefs): ApiConnecti
       ? Math.max(8192, Math.min(2097152, Math.round(contextWindow)))
       : d.contextWindow,
     maxOutputTokens: Number.isFinite(maxOutputTokens)
-      ? Math.max(256, Math.min(32768, Math.round(maxOutputTokens)))
+      ? Math.max(256, Math.min(64000, Math.round(maxOutputTokens)))
       : d.maxOutputTokens,
     reasoningEffort: normReasoningEffort(r.reasoningEffort, d.reasoningEffort),
     vision: typeof r.vision === 'boolean' ? r.vision : d.vision,
@@ -355,7 +363,21 @@ function normApiTransport(raw: any): ApiTransportPrefs {
     if (!id) continue;
     byProfile[id] = normApiConnection(conn, base);
   }
-  return { ...base, byProfile };
+  const lastUsed = raw.lastUsed && typeof raw.lastUsed === 'object'
+    ? { ...normApiConnection(raw.lastUsed, base), apiKey: '' }
+    : seedLastUsed(byProfile);
+  return { ...base, byProfile, ...(lastUsed ? { lastUsed } : {}) };
+}
+
+/**
+ * 升级迁移：旧版本没有 lastUsed，用最后创建的 profile 兜底。
+ * 不这么做，升级后新窗口会退回 131072 / 8192，用户仍要手填一次。
+ */
+function seedLastUsed(byProfile: Record<string, ApiConnectionPrefs>): ApiConnectionPrefs | undefined {
+  const profiles = Object.values(byProfile);
+  if (!profiles.length) return undefined;
+  const { apiKey: _key, ...rest } = profiles[profiles.length - 1];
+  return { ...rest, apiKey: '' };
 }
 
 /** 规整 shellLayout：只保留白名单键 + 字符串值 */
@@ -430,7 +452,13 @@ function getApiConnection(prefs: UiPrefs, profileId: string): ApiConnectionPrefs
   const id = String(profileId || '');
   const t = prefs.apiTransport;
   if (id && t.byProfile && t.byProfile[id]) return { ...t.byProfile[id] };
-  const { byProfile: _ignored, ...base } = t;
+  const { byProfile: _ignored, lastUsed, ...base } = t;
+  if (lastUsed) {
+    // 新窗口继承上次连接，但不继承 Key / 显示名 / 窗口补充指令：
+    // Key 不能跨窗口复用；label 是窗口身份；systemPrompt 是窗口级定制。
+    const { apiKey: _key, label: _label, systemPrompt: _prompt, ...inherited } = lastUsed;
+    return { ...base, ...inherited, apiKey: '', label: '', systemPrompt: '' };
+  }
   return { ...base };
 }
 
@@ -445,7 +473,13 @@ function setApiConnection(profileId: string, patch: Partial<ApiConnectionPrefs>)
   const cur = readPrefs();
   const existing = getApiConnection(cur, id);
   const next = normApiConnection({ ...existing, ...(patch || {}) }, existing);
-  writePrefs({ apiTransport: { byProfile: { [id]: next } } } as any);
+  writePrefs({
+    apiTransport: {
+      byProfile: { [id]: next },
+      // 只记非敏感字段；Key 永远不跨窗口继承。
+      lastUsed: { ...next, apiKey: '' },
+    },
+  } as any);
   return next;
 }
 
@@ -473,6 +507,7 @@ function redactPrefsForRenderer(prefs: UiPrefs): any {
     apiTransport: {
       ...redact(prefs.apiTransport),
       byProfile,
+      lastUsed: prefs.apiTransport.lastUsed ? redact(prefs.apiTransport.lastUsed) : undefined,
     },
   };
 }

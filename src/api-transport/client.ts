@@ -54,6 +54,8 @@ export interface ApiChatMessage {
    * UI 历史、上下文轮次和持久化裁剪都必须跳过它。
    */
   internal?: boolean;
+  /** 自动上下文摘要消息；请求前会合并进首条 system，不作为普通对话展示。 */
+  compaction?: 'summary';
 }
 
 export interface ApiUsage {
@@ -78,7 +80,7 @@ export interface StreamChatOptions {
     count?: number;
   }) => void;
   maxRetries?: number;
-  /** 单次请求总超时（含等待响应头与流式 body）；默认 10 分钟（深度思考模型可能长时间只思考不出字） */
+  /** 单次请求总超时（含等待响应头与流式 body）；默认 30 分钟（64K 输出在慢模型上需 20–30 分钟） */
   timeoutMs?: number;
   /** 传给 OpenAI 兼容接口的 function calling 工具定义 */
   tools?: OpenAiTool[];
@@ -222,7 +224,7 @@ export async function streamChat(opts: StreamChatOptions): Promise<StreamChatRes
   const fetchImpl = opts.fetchImpl || apiFetch();
   if (typeof fetchImpl !== 'function') throw new Error('当前运行环境没有 fetch');
   const maxRetries = Number.isFinite(opts.maxRetries as number) ? Math.max(0, opts.maxRetries as number) : 2;
-  const timeoutMs = Number.isFinite(opts.timeoutMs as number) ? Math.max(1000, opts.timeoutMs as number) : 600000;
+  const timeoutMs = Number.isFinite(opts.timeoutMs as number) ? Math.max(1000, opts.timeoutMs as number) : 1800000;
 
   // 用户 signal + 总超时合并成一个内部 signal；超时不能被误判成用户主动停止。
   const timeout = new AbortController();

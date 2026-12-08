@@ -183,22 +183,28 @@ export function repairToolSequence(messages: ApiChatMessage[]): ApiChatMessage[]
  * 最近一轮本身超过上限时宁可多存一点，也不能存出非法历史。
  */
 function trimForPersistence(messages: ApiChatMessage[]): ApiChatMessage[] {
-  const system = messages[0] && messages[0].role === 'system' ? messages[0] : null;
-  const body = system ? messages.slice(1) : messages;
-  const capacity = system ? MAX_PERSISTED_MESSAGES - 1 : MAX_PERSISTED_MESSAGES;
+  // 前导 system 可能不止一条（自动摘要消息也在其中），全部保留。
+  const systems: ApiChatMessage[] = [];
+  let start = 0;
+  while (start < messages.length && messages[start] && messages[start].role === 'system') {
+    systems.push(messages[start]);
+    start++;
+  }
+  const body = messages.slice(start);
+  const capacity = Math.max(1, MAX_PERSISTED_MESSAGES - systems.length);
   if (body.length <= capacity) return messages;
-  let start = body.length - capacity;
-  while (start < body.length && (body[start].role !== 'user' || isInternalMessage(body[start]))) start++;
-  if (start >= body.length) {
+  let cut = body.length - capacity;
+  while (cut < body.length && (body[cut].role !== 'user' || isInternalMessage(body[cut]))) cut++;
+  if (cut >= body.length) {
     let lastUser = -1;
     for (let i = body.length - 1; i >= 0; i--) {
       if (body[i].role === 'user' && !isInternalMessage(body[i])) { lastUser = i; break; }
     }
-    if (lastUser < 0) return system ? [system] : [];
-    start = lastUser;
+    if (lastUser < 0) return systems;
+    cut = lastUser;
   }
-  const tail = body.slice(start);
-  return system ? [system, ...tail] : tail;
+  const tail = body.slice(cut);
+  return [...systems, ...tail];
 }
 
 function textFromContent(content: any): string {

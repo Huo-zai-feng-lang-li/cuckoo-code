@@ -1508,17 +1508,17 @@
       <div class="enh-row">
         <div class="enh-field">
           <label>上下文窗口 (tokens) <span class="enh-hint">（按厂商实际填写；512K = 524288）</span></label>
-          <input class="enh-input" id="api-context-window" type="number" min="8192" max="2097152" step="1024" value="131072" spellcheck="false" />
+          <input class="enh-input" id="api-context-window" type="number" min="8192" max="2097152" step="1024" value="960000" spellcheck="false" />
         </div>
         <div class="enh-field">
           <label>最大输出 tokens</label>
-          <input class="enh-input" id="api-max-output" type="number" min="256" max="32768" step="256" value="8192" spellcheck="false" />
+          <input class="enh-input" id="api-max-output" type="number" min="256" max="64000" step="256" value="64000" spellcheck="false" />
         </div>
       </div>
       <div class="enh-row">
         <div class="enh-field">
-          <label>最大工具轮数 <span class="enh-hint">（1~500，长任务建议 64+）</span></label>
-          <input class="enh-input" id="api-max-tool-rounds" type="number" min="1" max="500" step="1" value="64" spellcheck="false" />
+          <label>最大工具轮数 <span class="enh-hint">（1~500，长任务建议 150+）</span></label>
+          <input class="enh-input" id="api-max-tool-rounds" type="number" min="1" max="500" step="1" value="150" spellcheck="false" />
         </div>
         <div class="enh-field">
           <label>推理强度 <span class="enh-hint">（auto = 不下发；xhigh / max 仅部分模型支持）</span></label>
@@ -1544,6 +1544,7 @@
         <div class="enh-field" style="justify-content:flex-end;">
           <label class="enh-switch"><input type="checkbox" id="api-tools-enabled" /> 允许工具调用</label>
           <label class="enh-switch"><input type="checkbox" id="api-vision" /> 支持图片输入</label>
+          <label class="enh-switch" title="接近 85% 时让当前模型把较早对话压缩成摘要；模型失败时本地抽取要点"><input type="checkbox" id="api-auto-compact" /> 自动压缩上下文</label>
         </div>
       </div>
       <div class="enh-field">
@@ -2706,7 +2707,10 @@
       apiUsageResetEl.title = '';
       apiUsageResetEl.classList.remove('has-data');
     }
-    try { input.focus(); } catch (e) { /* ignore */ }
+    // 聚焦不能在此同步完成：同一 tick 内 case 'reset' 还会调 refreshApiSessionList()
+    // 重建会话列表，且主进程的 harness-state 可能稍后才把 .composer-inner 从 display:none
+    // 切回可见——隐藏元素无法聚焦，focus() 会静默失败。故交给 focusComposer() 等可见后重试。
+    focusComposer();
   }
 
   // 会话切换：保存旧会话历史，加载新会话历史 + 切换该会话的 goal/plan
@@ -7064,6 +7068,7 @@
     modelList: document.getElementById('api-model-list'),
     modelStatus: document.getElementById('api-model-status'),
     toolsEnabled: document.getElementById('api-tools-enabled'),
+    autoCompact: document.getElementById('api-auto-compact'),
     toolMode: document.getElementById('api-tool-mode'),
     toolModeHint: document.getElementById('api-tool-mode-hint'),
     vision: document.getElementById('api-vision'),
@@ -7078,6 +7083,7 @@
   var apiHasKey = false;
   var apiToolModePrev = 'native';
   var apiModelList = [];
+  var apiModelMeta = {};
   var apiModelFetchSeq = 0;
   var apiModelOpen = false;
   var apiModelDebounce = null;
@@ -7135,9 +7141,31 @@
     // 不设置 title：下拉展开时原生 tooltip 会盖在搜索框上，遮挡输入。
     if (apiTransportEls.modelPicker) apiTransportEls.modelPicker.removeAttribute('title');
   }
-  function setApiModel(model, closeMenu) {
+  /** 按 /v1/models 的元数据回填上下文与最大输出；用户手改后仍以输入框为准 */
+  function applyApiModelMeta(model) {
+    var meta = apiModelMeta[String(model || '')];
+    if (!meta) return;
+    var applied = [];
+    var input = Number(meta.maxInputTokens);
+    if (apiTransportEls.contextWindow && Number.isFinite(input) && input > 0) {
+      var contextValue = Math.max(8192, Math.min(2097152, Math.round(input)));
+      apiTransportEls.contextWindow.value = String(contextValue);
+      applied.push('上下文 ' + contextValue);
+    }
+    var output = Number(meta.maxOutputTokens);
+    if (apiTransportEls.maxOutput && Number.isFinite(output) && output > 0) {
+      var outputValue = Math.max(256, Math.min(64000, Math.round(output)));
+      apiTransportEls.maxOutput.value = String(outputValue);
+      applied.push('输出 ' + outputValue);
+    }
+    if (applied.length && apiTransportEls.modelStatus) {
+      apiTransportEls.modelStatus.textContent = '已按模型填入 ' + applied.join(' / ') + '，可手动修改';
+    }
+  }
+  function setApiModel(model, closeMenu, applyMeta) {
     if (apiTransportEls.model) apiTransportEls.model.value = String(model || '');
     renderApiModelValue();
+    if (applyMeta) applyApiModelMeta(model);
     if (apiModelOpen) renderApiModelList();
     if (closeMenu) closeApiModelMenu();
   }
@@ -7165,7 +7193,7 @@
       b.setAttribute('role', 'option');
       b.setAttribute('aria-selected', name === current ? 'true' : 'false');
       (function (m) {
-        b.addEventListener('click', function () { setApiModel(m, true); });
+        b.addEventListener('click', function () { setApiModel(m, true, true); });
       })(name);
       listEl.appendChild(b);
     }
@@ -7209,6 +7237,7 @@
         return;
       }
       apiModelList = (r.models || []).slice();
+      apiModelMeta = (r && r.modelMeta) || {};
       var currentModel = (apiTransportEls.model && apiTransportEls.model.value.trim()) || '';
       if (!currentModel && apiModelList.length) {
         // 只在原来没有模型时才默认第一项；已手选/已保存的模型即使暂时不在列表里也保留，
@@ -7252,9 +7281,10 @@
         : '（标准 OpenAI tools / tool_calls；大多数 API 与 DeepSeek 用这个）';
     }
     if (apiTransportEls.vision) apiTransportEls.vision.checked = t.vision !== false;
-    if (apiTransportEls.maxToolRounds) apiTransportEls.maxToolRounds.value = t.maxToolRounds || 64;
-    if (apiTransportEls.contextWindow) apiTransportEls.contextWindow.value = t.contextWindow || 131072;
-    if (apiTransportEls.maxOutput) apiTransportEls.maxOutput.value = t.maxOutputTokens || 8192;
+    if (apiTransportEls.autoCompact) apiTransportEls.autoCompact.checked = t.autoCompact !== false;
+    if (apiTransportEls.maxToolRounds) apiTransportEls.maxToolRounds.value = t.maxToolRounds || 150;
+    if (apiTransportEls.contextWindow) apiTransportEls.contextWindow.value = t.contextWindow || 960000;
+    if (apiTransportEls.maxOutput) apiTransportEls.maxOutput.value = t.maxOutputTokens || 64000;
     if (apiTransportEls.reasoning) apiTransportEls.reasoning.value = t.reasoningEffort || 'auto';
     if (apiTransportEls.usage) apiTransportEls.usage.value = t.usageReporting || 'auto';
     if (apiTransportEls.systemPrompt) apiTransportEls.systemPrompt.value = t.systemPrompt || '';
@@ -7295,12 +7325,12 @@
   }
   function saveApiTransportForm(silent) {
     if (!api.setApiSettings) return;
-    var rounds = parseInt((apiTransportEls.maxToolRounds && apiTransportEls.maxToolRounds.value) || '64', 10);
-    if (!Number.isFinite(rounds)) rounds = 64;
-    var contextWindow = parseInt((apiTransportEls.contextWindow && apiTransportEls.contextWindow.value) || '131072', 10);
-    if (!Number.isFinite(contextWindow)) contextWindow = 131072;
-    var maxOutput = parseInt((apiTransportEls.maxOutput && apiTransportEls.maxOutput.value) || '8192', 10);
-    if (!Number.isFinite(maxOutput)) maxOutput = 8192;
+    var rounds = parseInt((apiTransportEls.maxToolRounds && apiTransportEls.maxToolRounds.value) || '150', 10);
+    if (!Number.isFinite(rounds)) rounds = 150;
+    var contextWindow = parseInt((apiTransportEls.contextWindow && apiTransportEls.contextWindow.value) || '960000', 10);
+    if (!Number.isFinite(contextWindow)) contextWindow = 960000;
+    var maxOutput = parseInt((apiTransportEls.maxOutput && apiTransportEls.maxOutput.value) || '64000', 10);
+    if (!Number.isFinite(maxOutput)) maxOutput = 64000;
     var enteredKey = (apiTransportEls.apiKey && apiTransportEls.apiKey.value.trim()) || '';
     var data = {
       label: (apiTransportEls.label && apiTransportEls.label.value.trim()) || '',
@@ -7308,10 +7338,11 @@
       model: (apiTransportEls.model && apiTransportEls.model.value.trim()) || '',
       toolsEnabled: !!(apiTransportEls.toolsEnabled && apiTransportEls.toolsEnabled.checked),
       toolMode: (apiTransportEls.toolMode && apiTransportEls.toolMode.value === 'cuckoo-js') ? 'cuckoo-js' : 'native',
+      autoCompact: !!(apiTransportEls.autoCompact && apiTransportEls.autoCompact.checked),
       vision: !!(apiTransportEls.vision && apiTransportEls.vision.checked),
       maxToolRounds: Math.max(1, Math.min(500, rounds)),
       contextWindow: Math.max(8192, Math.min(2097152, contextWindow)),
-      maxOutputTokens: Math.max(256, Math.min(32768, maxOutput)),
+      maxOutputTokens: Math.max(256, Math.min(64000, maxOutput)),
       reasoningEffort: (apiTransportEls.reasoning && apiTransportEls.reasoning.value) || 'auto',
       usageReporting: (apiTransportEls.usage && apiTransportEls.usage.value) || 'auto',
       systemPrompt: (apiTransportEls.systemPrompt && apiTransportEls.systemPrompt.value) || ''
@@ -7725,11 +7756,36 @@
   var initBtn = document.getElementById('init-project-btn');
   var composerInner = document.querySelector('.composer-inner');
   var composerHint = document.querySelector('.composer-hint');
+  /**
+   * 聚焦输入框；输入框因 needInit（未选项目目录）被 display:none 时不硬聚焦。
+   * 用 rAF + 有限重试，等 composer 真正可见 / 上一 tick 的 DOM 重建结束后再聚焦，
+   * 避免“Ctrl+N 后输入框没焦点”。已有焦点在输入框内则直接返回，不打断用户输入。
+   */
+  var focusComposerTries = 0;
+  function focusComposer() {
+    if (!input || input.disabled) return;
+    if (document.activeElement === input) return;
+    // 隐藏（composer 被 display:none，或尚未完成布局）时不可聚焦：下一帧再试，最多约 1.2s。
+    var visible = input.getClientRects && input.getClientRects().length > 0;
+    if (!visible) {
+      if (focusComposerTries < 24) {
+        focusComposerTries++;
+        (window.requestAnimationFrame || function (cb) { setTimeout(cb, 16); })(focusComposer);
+      }
+      return;
+    }
+    focusComposerTries = 0;
+    try { input.focus(); } catch (e) { /* ignore */ }
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) { /* ignore */ }
+  }
   function applyHarnessState(st) {
     var needInit = !!(st && st.needInit);
+    var wasHidden = !!(composerInner && composerInner.style.display === 'none');
     if (initBtn) initBtn.style.display = needInit ? 'block' : 'none';
     if (composerInner) composerInner.style.display = needInit ? 'none' : '';
     if (composerHint) composerHint.style.display = needInit ? 'none' : '';
+    // composer 从隐藏变可见（如新对话后项目目录已就绪）：此时才能聚焦，补一次。
+    if (wasHidden && composerInner && composerInner.style.display !== 'none') focusComposer();
   }
   function refreshHarnessState() {
     if (!api.getState) return;

@@ -42,65 +42,80 @@ function isHarnessActive(event: any): boolean {
   }
 }
 
+/**
+ * AI 任务完成通知：窗口已聚焦则不打扰；否则弹自绘浮窗并让任务栏/Dock 闪烁。
+ * 网页模式（bridge 拦截）与 API 模式（api-transport）共用此实现，避免两套行为漂移。
+ * @param ctx 目标窗口上下文（可空，空则退回主窗口）
+ * @param summary AI 最后回复摘要，作为浮窗正文
+ */
+function notifyAiTaskDone(ctx: any, summary: any = ''): { success: boolean; skipped?: boolean; reason?: string } {
+  // 子代理窗口：完成属内部过程，不弹通知、不闪烁（只有父/主对话真正完成才通知）
+  if (ctx && ctx.isSubagent) {
+    return { success: true, skipped: true, reason: 'subagent-window' };
+  }
+  const win = ctx ? ctx.win : windowState.getMainWindow();
+
+  if (win && !win.isDestroyed() && win.isFocused()) {
+    return { success: true, skipped: true, reason: 'window-focused' };
+  }
+
+  if (!win || win.isDestroyed()) return { success: true, skipped: true, reason: 'no-window' };
+
+  let windowName = 'Cuckoo Code';
+  const profileId = ctx ? ctx.profileId : null;
+  if (profileId) {
+    const profile = profileManager.getProfileById(profileId);
+    if (profile && profile.name) windowName = profile.name;
+  }
+
+  // 自绘浮窗（沿用限流浮窗的视觉语言），取代系统通知中心样式
+  // 优先展示 AI 回复摘要（用户一眼可见说了什么）；无摘要时退回"回复已生成"
+  // 与网页模式一致：正文压成单行并截 120 字，避免把 64K 输出整段塞进浮窗
+  const summaryText = (typeof summary === 'string' ? summary.replace(/\s+/g, ' ').trim() : '').slice(0, 120);
+  try {
+    showSystemNotification({
+      kind: 'success',
+      title: 'AI 任务已完成',
+      body: summaryText || (windowName + ' 的回复已生成'),
+      durationMs: 4200,
+      withImages: true,
+      onClick: () => {
+        try {
+          // 动态重查：优先按 profileId 找当前窗口（原窗口关闭后重开也能命中）；
+          // 找不到再退回弹通知时捕获的 win（若未销毁）。
+          let target: any = null;
+          if (profileId) {
+            const ctx2 = windowState.getWindowByProfileId(profileId);
+            if (ctx2 && ctx2.win && !ctx2.win.isDestroyed()) target = ctx2.win;
+          }
+          if (!target && win && !win.isDestroyed()) target = win;
+          if (!target) {
+            // 原窗口已关闭且无同 profile 窗口：退回主窗口
+            const main = windowState.getMainWindow();
+            if (main && !main.isDestroyed()) target = main;
+          }
+          if (target) bringWindowToFront(target);
+        } catch (_) { /* ignore */ }
+      },
+    });
+  } catch (_) { /* 通知失败不影响主流程 */ }
+
+  try {
+    win.flashFrame(true);
+    win.once('focus', () => {
+      if (!win.isDestroyed()) win.flashFrame(false);
+    });
+  } catch (_) { /* 闪烁失败不影响主流程 */ }
+
+  return { success: true };
+}
+
 function registerRendererIpc(): void {
   // AI 回复完成时：窗口已聚焦则不打扰；否则弹通知并让任务栏/Dock 闪烁
   ipcMain.handle('show-ai-notification', async (event: any, { summary }: any = {}) => {
     try {
       const ctx = windowState.getContextByWebContents(event.sender);
-      // 子代理窗口：完成属内部过程，不弹通知、不闪烁（只有父/主对话真正完成才通知）
-      if (ctx && ctx.isSubagent) {
-        return { success: true, skipped: true, reason: 'subagent-window' };
-      }
-      const win = ctx ? ctx.win : windowState.getMainWindow();
-
-      if (win && !win.isDestroyed() && win.isFocused()) {
-        return { success: true, skipped: true, reason: 'window-focused' };
-      }
-
-      if (win && !win.isDestroyed()) {
-        let windowName = 'Cuckoo Code';
-        const profileId = ctx ? ctx.profileId : null;
-        if (profileId) {
-          const profile = profileManager.getProfileById(profileId);
-          if (profile && profile.name) windowName = profile.name;
-        }
-
-        // 自绘浮窗（沿用限流浮窗的视觉语言），取代系统通知中心样式
-        // 优先展示 AI 回复摘要（用户一眼可见说了什么）；无摘要时退回"回复已生成"
-        const summaryText = (typeof summary === 'string' && summary.trim()) ? summary.trim() : '';
-        showSystemNotification({
-          kind: 'success',
-          title: 'AI 任务已完成',
-          body: summaryText || (windowName + ' 的回复已生成'),
-          durationMs: 4200,
-          withImages: true,
-          onClick: () => {
-            try {
-              // 动态重查：优先按 profileId 找当前窗口（原窗口关闭后重开也能命中）；
-              // 找不到再退回弹通知时捕获的 win（若未销毁）。
-              let target: any = null;
-              if (profileId) {
-                const ctx2 = windowState.getWindowByProfileId(profileId);
-                if (ctx2 && ctx2.win && !ctx2.win.isDestroyed()) target = ctx2.win;
-              }
-              if (!target && win && !win.isDestroyed()) target = win;
-              if (!target) {
-                // 原窗口已关闭且无同 profile 窗口：退回主窗口
-                const main = windowState.getMainWindow();
-                if (main && !main.isDestroyed()) target = main;
-              }
-              if (target) bringWindowToFront(target);
-            } catch (_) { /* ignore */ }
-          },
-        });
-
-        win.flashFrame(true);
-        win.once('focus', () => {
-          if (!win.isDestroyed()) win.flashFrame(false);
-        });
-      }
-
-      return { success: true };
+      return notifyAiTaskDone(ctx, summary);
     } catch (err: any) {
       return { success: false, error: err.message };
     }
@@ -173,4 +188,4 @@ function registerRendererIpc(): void {
   });
 }
 
-export { registerRendererIpc };
+export { registerRendererIpc, notifyAiTaskDone };
