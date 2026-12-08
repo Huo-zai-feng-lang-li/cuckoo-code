@@ -131,5 +131,6 @@
 | 140 | feature | [API 模式自动上下文摘要](./140-auto-compaction.md) | done | feat/140-auto-compaction | 2026-12-08 |
 | 141 | fix | [API 模式任务结束补完成通知](./141-api-task-notification.md) | done | feat/141-api-task-notification | 2026-12-08 |
 | 142 | fix | [API 子代理工具轮数跟随父代理配置](./142-subagent-follow-parent-rounds.md) | done | feat/142-subagent-follow-parent-rounds | 2026-12-08 |
+| 143 | fix | [PowerShell 管道输出 UTF-8 乱码](./143-pwsh-utf8-console.md) | done | fix/143-pwsh-utf8-console | 2026-12-08 |
 
-共 126 个需求。
+共 127 个需求。

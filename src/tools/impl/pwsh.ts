@@ -45,6 +45,21 @@ export const apiMetas: ToolApiMeta[] = [
 // 保留本别名仅为向后兼容既有引用；请勿在此另立一份列表。
 const DANGEROUS_PWSH_CMDS = DANGEROUS_CMDS;
 
+// Windows PowerShell 5.1 在管道中按控制台代码页（中文系统为 GBK）解码原生命令
+// 输出；Node/npm 等输出 UTF-8，会被解成 `鏃舵...`，且非法字节会吞掉 ANSI 的 ESC。
+// 只改控制台输出编码，避免顺带改变 PowerShell 写给原生命令的输入编码。
+const UTF8_CONSOLE_SETUP =
+  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ';
+
+/**
+ * 给 PowerShell 脚本加 UTF-8 控制台前缀。
+ * @param command 原始 PowerShell 脚本
+ * @returns 前缀 + 原脚本
+ */
+function buildPwshScript(command: string): string {
+  return UTF8_CONSOLE_SETUP + command;
+}
+
 /**
  * pwsh 执行工具 - 仿照 dsh 的 pwsh 最小移植。
  * 使用 powershell -NoProfile -Command 执行命令。
@@ -127,7 +142,7 @@ class PwshTool extends Tool {
       console.log('[PwshTool] 执行命令: ' + trimmed + ', cwd=' + workDir);
 
       // spawn + 超时杀整个进程树（修 A-006：不再只杀 powershell 本体）
-      const r = await runCaptured('powershell', ['-NoProfile', '-Command', trimmed], { cwd: workDir, timeout, windowId: params.currentWindowId });
+      const r = await runCaptured('powershell', ['-NoProfile', '-Command', buildPwshScript(trimmed)], { cwd: workDir, timeout, windowId: params.currentWindowId });
       const out = decodeOutput(r.stdout);
       const err = decodeOutput(r.stderr);
 
@@ -173,4 +188,4 @@ export function bootstrap(__call: any): void {
   };
 }
 
-export { PwshTool, DANGEROUS_PWSH_CMDS };
+export { PwshTool, DANGEROUS_PWSH_CMDS, buildPwshScript };
