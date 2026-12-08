@@ -3,6 +3,7 @@ import type { ToolApiMeta } from '../core/Tool.js';
 import { ToolResult } from '../core/ToolResult.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { decodeTextFileSync, truncateCodePoints } from '../../infra/text-encoding.js';
 
 // ========== D12：API 契约元数据（构建期生成 api.d.ts）==========
 export const apiMetas: ToolApiMeta[] = [
@@ -20,7 +21,7 @@ export const apiMetas: ToolApiMeta[] = [
       '}',
     ].join('\n'),
     doc: [
-      '读取 UTF-8 文本文件并返回带行号的内容窗口。',
+      '读取文本文件并返回带行号的内容窗口；自动识别 UTF-8 / UTF-16 / GBK，二进制文件会拒绝。',
       '通过 offset 和 limit 分段读取大文件。输出为格式化文本：',
       '<path>...</path>',
       '<type>file</type>',
@@ -88,7 +89,7 @@ function parseReadArgs(filePath: any, offset: any, limit: any): { offset: number
 
 function truncateLine(line: string, maxLineLength: number): string {
   return line.length > maxLineLength
-    ? line.substring(0, maxLineLength) + '... (line truncated to ' + maxLineLength + ' chars)'
+    ? truncateCodePoints(line, maxLineLength) + '... (line truncated to ' + maxLineLength + ' chars)'
     : line;
 }
 
@@ -184,7 +185,7 @@ class ReadTool extends Tool {
   constructor() {
     super(
       'read',
-      '读取 UTF-8 文本文件并返回带行号的内容窗口。支持 offset/limit 分段读取大文件。',
+      '读取文本文件并返回带行号的内容窗口；自动识别 UTF-8 / UTF-16 / GBK，二进制文件会拒绝。支持 offset/limit 分段读取大文件。',
       {
         type: 'object',
         properties: {
@@ -247,7 +248,11 @@ class ReadTool extends Tool {
       }
 
       // 读取整个文件内容（当前实现与 dsh 流式不同，但保证 totalLines 精确）
-      const content = fs.readFileSync(resolvedPath, 'utf-8');
+      const decoded = decodeTextFileSync(resolvedPath);
+      if (decoded.binary) {
+        return ToolResult.error('无法按文本读取：检测到二进制或未知编码文件。请用专用工具或 shell 命令处理: ' + resolvedPath);
+      }
+      const content = decoded.text;
       const request: WindowRequest = {
         offset: input.offset,
         limit: input.limit,
@@ -256,7 +261,7 @@ class ReadTool extends Tool {
       };
       const window = buildWindow(content, request, filePath);
 
-      console.log('[ReadTool] 已读取:', resolvedPath, 'offset=' + input.offset, 'limit=' + input.limit, 'totalLines=' + window.totalLines);
+      console.log('[ReadTool] 已读取:', resolvedPath, 'offset=' + input.offset, 'limit=' + input.limit, 'totalLines=' + window.totalLines, 'encoding=' + decoded.encoding);
       return ToolResult.success(formatReadOutput(filePath, { ...window, offset: input.offset }));
     } catch (err: any) {
       return ToolResult.error('读取文件失败: ' + err.message);

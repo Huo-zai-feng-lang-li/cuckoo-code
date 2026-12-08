@@ -69,6 +69,37 @@ test('文本附件按文本注入，超过单条上限会截断', async () => {
   assert.ok(joined.includes('已截断'));
 });
 
+test('GBK 文本附件按 GBK 解码，不出现 �', async () => {
+  const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]); // 中文
+  const r = await mod.saveIncomingAttachments('win-a', [
+    { name: 'gbk.txt', mime: 'text/plain', data: gbk.toString('base64') },
+  ]);
+  assert.equal(r.success, true);
+  const messages = await mod.materializeMessages([
+    { role: 'user', content: '读附件', attachments: [r.stored[0]] },
+  ]);
+  const joined = typeof messages[0].content === 'string'
+    ? messages[0].content
+    : messages[0].content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
+  assert.ok(joined.includes('中文'));
+  assert.ok(!joined.includes('\uFFFD'));
+});
+
+test('二进制内容伪装成 txt 时返回占位，不硬解乱码', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  const r = await mod.saveIncomingAttachments('win-a', [
+    { name: 'fake.txt', mime: 'text/plain', data: png.toString('base64') },
+  ]);
+  assert.equal(r.success, true);
+  const messages = await mod.materializeMessages([
+    { role: 'user', content: '读附件', attachments: [r.stored[0]] },
+  ]);
+  const joined = typeof messages[0].content === 'string'
+    ? messages[0].content
+    : messages[0].content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
+  assert.match(joined, /不是可识别的文本编码/);
+});
+
 test('不支持的 PDF 不假装能解析，明确报错', async () => {
   const r = await mod.saveIncomingAttachments('win-a', [
     { name: 'a.pdf', mime: 'application/pdf', data: Buffer.from('%PDF-1.4').toString('base64') },

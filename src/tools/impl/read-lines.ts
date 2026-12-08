@@ -4,6 +4,7 @@ import { ToolResult } from '../core/ToolResult.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { READ_LIMIT, parseReadArgs, buildWindow, checkReadableSize } from './read.js';
+import { decodeTextFileSync } from '../../infra/text-encoding.js';
 
 // ========== D12：API 契约元数据（构建期生成 api.d.ts）==========
 export const apiMetas: ToolApiMeta[] = [
@@ -32,7 +33,7 @@ export const apiMetas: ToolApiMeta[] = [
       '  truncatedByBytes: boolean;',
       '}',
     ].join('\n'),
-    doc: '读取 UTF-8 文本文件并返回结构化行数组，供 AI 在内存中精确处理。',
+    doc: '读取文本文件并返回结构化行数组，自动识别 UTF-8 / UTF-16 / GBK；二进制文件会拒绝。',
     params: 'filePath: string, options?: ReadOptions',
     returns: 'Promise<ReadLinesResult>',
     paramDocs: {
@@ -53,7 +54,7 @@ class ReadLinesTool extends Tool {
   constructor() {
     super(
       'readLines',
-      '读取 UTF-8 文本文件并返回结构化行数组，供 AI 在内存中精确处理。支持 offset/limit 分段读取大文件。',
+      '读取文本文件并返回结构化行数组，自动识别 UTF-8 / UTF-16 / GBK；二进制文件会拒绝。支持 offset/limit 分段读取大文件。',
       {
         type: 'object',
         properties: {
@@ -116,7 +117,11 @@ class ReadLinesTool extends Tool {
       }
 
       // 读取整个文件内容
-      const content = fs.readFileSync(resolvedPath, 'utf-8');
+      const decoded = decodeTextFileSync(resolvedPath);
+      if (decoded.binary) {
+        return ToolResult.error('无法按文本读取：检测到二进制或未知编码文件。请用专用工具或 shell 命令处理: ' + resolvedPath);
+      }
+      const content = decoded.text;
       const window = buildWindow(content, {
         offset: input.offset,
         limit: input.limit,
@@ -124,7 +129,7 @@ class ReadLinesTool extends Tool {
         maxBytes: 50 * 1024,
       }, filePath);
 
-      console.log('[ReadLinesTool] 已读取:', resolvedPath, 'offset=' + input.offset, 'limit=' + input.limit, 'totalLines=' + window.totalLines);
+      console.log('[ReadLinesTool] 已读取:', resolvedPath, 'offset=' + input.offset, 'limit=' + input.limit, 'totalLines=' + window.totalLines, 'encoding=' + decoded.encoding);
 
       // 返回结构化数据：lines 数组 + 元信息
       return ToolResult.success({

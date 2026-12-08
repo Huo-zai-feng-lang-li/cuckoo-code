@@ -105,4 +105,14 @@ test('previewLine 超长截断', () => {
   assert.strictEqual(previewLine('short', 100), 'short');
 });
 
+test('previewLine 按 UTF-8 字节截断时不切坏中文和 emoji', () => {
+  const cn = previewLine('中文测试', 4);
+  assert.strictEqual(cn, '中 (line truncated)');
+  assert.ok(!cn.includes('\uFFFD'));
+
+  const emoji = previewLine('a😀b', 4);
+  assert.strictEqual(emoji, 'a (line truncated)');
+  assert.ok(!emoji.includes('\uFFFD'));
+});
+
 

@@ -5,6 +5,7 @@ import { normalizeLineEndings, detectLineEndings, restoreLineEndings } from '../
 import { isProtectedPath } from '../../infra/protected-paths.js';
 import { withFileLock } from '../../infra/file-lock.js';
 import { assertWriteAllowed } from '../../infra/agent-scope.js';
+import { decodeTextBuffer, encodeText, encodingLabel, isEditableEncoding } from '../../infra/text-encoding.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,14 +16,15 @@ export const apiMetas: ToolApiMeta[] = [
     category: '文件读写',
     name: 'write',
     doc: [
-      '创建或完全覆盖 UTF-8 文本文件。',
+      '创建或完全覆盖文本文件；新文件写 UTF-8，覆盖已有 UTF-8/UTF-16 文件时按原编码和 BOM 写回。',
+      '已有 GBK/未知编码/二进制文件会拒绝覆盖，避免静默改变编码。',
       '返回格式化 envelope：<path>...</path><type>file</type><content>Created/Updated file</content>',
     ].join('\n'),
     params: 'filePath: string, content: string',
     returns: 'Promise<string>',
     paramDocs: {
       filePath: '相对（基于项目根目录）或绝对路径',
-      content: '完整 UTF-8 文本内容；空字符串合法（写入空文件）',
+      content: '完整文本内容；空字符串合法（写入空文件）',
     },
     throws: '路径为空、写入失败时抛出异常',
   },
@@ -59,7 +61,7 @@ class WriteTool extends Tool {
   constructor() {
     super(
       'write',
-      '创建或完全覆盖 UTF-8 文本文件。返回 Created/Updated 确认信息。',
+      '创建或完全覆盖文本文件；新文件写 UTF-8，覆盖已有 UTF-8/UTF-16 文件时保持原编码，GBK/未知编码会拒绝。返回 Created/Updated 确认信息。',
       {
         type: 'object',
         properties: {
@@ -83,7 +85,7 @@ class WriteTool extends Tool {
     return {
       name: 'tool:write',
       order: 101,
-      text: '使用 write 工具创建文件或完全替换文件内容。已有文件会被覆盖，所以覆盖前先 read 文件，针对局部修改优先用 edit。注意：read 输出的内容带行号和 footer，写入的 content 必须是文件原始内容，不要包含行号、<path>/<content> 包装或 footer 提示。'
+      text: '使用 write 工具创建文件或完全替换文件内容。新文件写 UTF-8；覆盖已有 UTF-8/UTF-16 文件会保持原编码，GBK/未知编码会拒绝。已有文件会被覆盖，所以覆盖前先 read 文件，针对局部修改优先用 edit。注意：read 输出的内容带行号和 footer，写入的 content 必须是文件原始内容，不要包含行号、<path>/<content> 包装或 footer 提示。'
     };
   }
 
@@ -118,27 +120,39 @@ class WriteTool extends Tool {
 
   /** 已持有文件锁后的实际写入 */
   private writeLocked(resolvedPath: string, input: { filePath: string; content: string }): ToolResult {
-    // 检查路径是否为目录
-    if (fs.existsSync(resolvedPath)) {
+    const exists = fs.existsSync(resolvedPath);
+    let targetEncoding: 'utf8' | 'utf16le' | 'utf16be' = 'utf8';
+    let targetBom = false;
+    let existingText = '';
+
+    if (exists) {
       const stat = fs.statSync(resolvedPath);
       if (stat.isDirectory()) {
         return ToolResult.error('写入失败: 目标路径是目录，不是文件: ' + resolvedPath);
       }
+      const decoded = decodeTextBuffer(fs.readFileSync(resolvedPath));
+      if (decoded.binary) {
+        return ToolResult.error('写入失败: 目标文件是二进制或未知编码，拒绝覆盖 — ' + resolvedPath);
+      }
+      if (!isEditableEncoding(decoded.encoding)) {
+        return ToolResult.error('写入失败: 目标文件编码是 ' + encodingLabel(decoded.encoding) +
+          '，write 只支持 UTF-8 / UTF-16，直接覆盖会改变编码。请先转成 UTF-8 再写入: ' + resolvedPath);
+      }
+      targetEncoding = decoded.encoding;
+      targetBom = decoded.bom;
+      existingText = decoded.text;
     }
 
     // 判断是 create 还是 update（最小移植不读 before/after）
-    const exists = fs.existsSync(resolvedPath);
     const operation = exists ? 'update' : 'create';
 
     // 换行符策略（dsh 方案）：
     //  - 已有文件：跟随其主导换行符（不改变文件风格）
     //  - 新文件：LF
     const contentLf = normalizeLineEndings(input.content);
-    let finalContent = contentLf;
-    if (exists) {
-      const lineEndings = detectLineEndings(fs.readFileSync(resolvedPath, 'utf-8'));
-      finalContent = restoreLineEndings(contentLf, lineEndings);
-    }
+    const finalContent = exists
+      ? restoreLineEndings(contentLf, detectLineEndings(existingText))
+      : contentLf;
 
     // 确保目录存在
     const dir = path.dirname(resolvedPath);
@@ -146,10 +160,10 @@ class WriteTool extends Tool {
       fs.mkdirSync(dir, { recursive: true });
     }
 
-    // 写文件
-    fs.writeFileSync(resolvedPath, finalContent, 'utf-8');
+    // 写文件：新文件 UTF-8；已有文件按原编码和 BOM 写回
+    fs.writeFileSync(resolvedPath, encodeText(finalContent, targetEncoding, targetBom));
 
-    console.log('[WriteTool] ' + (operation === 'create' ? 'Created' : 'Updated') + ':', resolvedPath);
+    console.log('[WriteTool] ' + (operation === 'create' ? 'Created' : 'Updated') + ':', resolvedPath, 'encoding=' + targetEncoding);
     return ToolResult.success(formatWriteOutput(input.filePath, operation));
   }
 }

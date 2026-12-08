@@ -11,6 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { ApiChatMessage, ApiAttachmentRef } from './client.js';
+import { decodeTextFile, truncateCodePoints } from '../infra/text-encoding.js';
 
 const require = createRequire(import.meta.url);
 let sharpModule: any = null;
@@ -230,9 +231,14 @@ async function materializeImage(ref: ApiAttachmentRef): Promise<string> {
 }
 
 async function readTextAttachment(ref: ApiAttachmentRef): Promise<string> {
-  const raw = await fs.promises.readFile(ref.path, 'utf8');
+  const decoded = await decodeTextFile(ref.path);
+  if (decoded.binary) {
+    return '[附件不是可识别的文本编码，未作为文本读取：' + ref.name + ']';
+  }
+  const raw = decoded.text;
   if (raw.length <= MAX_TEXT_CHARS) return raw;
-  return raw.slice(0, MAX_TEXT_CHARS) + '\n\n…（附件过长，已截断 ' + (raw.length - MAX_TEXT_CHARS) + ' 字符）';
+  const truncated = truncateCodePoints(raw, MAX_TEXT_CHARS);
+  return truncated + '\n\n…（附件过长，已截断 ' + (raw.length - truncated.length) + ' 字符）';
 }
 
 /**

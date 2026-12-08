@@ -1,7 +1,10 @@
 'use strict';
 import { test } from 'vitest';
 import assert from 'node:assert';
-import { parseReadArgs, buildWindow, formatReadOutput, READ_LIMIT } from '../../src/tools/impl/read.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseReadArgs, buildWindow, formatReadOutput, READ_LIMIT, ReadTool } from '../../src/tools/impl/read.js';
 
 test('parseReadArgs 默认值', () => {
   const r = parseReadArgs('a.txt', undefined, undefined);
@@ -86,5 +89,57 @@ test('formatReadOutput 无行仅有 footer', () => {
   const out = { offset: 2, lines: [], totalLines: 1, truncatedByBytes: false };
   const s = formatReadOutput('f.txt', out);
   assert.match(s, /\(End of file/);
+});
+
+test('ReadTool 读取 GBK 中文', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-read-gbk-'));
+  const file = path.join(dir, 'gbk.txt');
+  fs.writeFileSync(file, Buffer.from([0xd6, 0xd0, 0xce, 0xc4])); // 中文
+  const r = await new ReadTool().execute({ filePath: file });
+  assert.strictEqual(r.success, true);
+  assert.match(r.data, /1: 中文/);
+});
+
+test('ReadTool 读取 UTF-16LE BOM 中文', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-read-utf16-'));
+  const file = path.join(dir, 'utf16.txt');
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('中文', 'utf16le')]));
+  const r = await new ReadTool().execute({ filePath: file });
+  assert.strictEqual(r.success, true);
+  assert.match(r.data, /1: 中文/);
+});
+
+test('ReadTool 读取 UTF-16BE BOM 中文', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-read-utf16be-'));
+  const file = path.join(dir, 'utf16be.txt');
+  const le = Buffer.from('中文', 'utf16le');
+  for (let i = 0; i + 1 < le.length; i += 2) {
+    const t = le[i]; le[i] = le[i + 1]; le[i + 1] = t;
+  }
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0xfe, 0xff]), le]));
+  const r = await new ReadTool().execute({ filePath: file });
+  assert.strictEqual(r.success, true);
+  assert.match(r.data, /中文/);
+});
+
+test('ReadTool 拒绝二进制文件', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-read-bin-'));
+  const file = path.join(dir, 'a.png');
+  fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]));
+  const r = await new ReadTool().execute({ filePath: file });
+  assert.strictEqual(r.success, false);
+  assert.match(r.error, /二进制|未知编码/);
+});
+
+test('ReadTool 拒绝带 UTF-8 BOM 的二进制文件', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuckoo-read-bom-bin-'));
+  const file = path.join(dir, 'bom.png');
+  fs.writeFileSync(file, Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]),
+  ]));
+  const r = await new ReadTool().execute({ filePath: file });
+  assert.strictEqual(r.success, false);
+  assert.match(r.error, /二进制|未知编码/);
 });
 

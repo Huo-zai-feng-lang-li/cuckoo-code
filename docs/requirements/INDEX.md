@@ -132,5 +132,6 @@
 | 141 | fix | [API 模式任务结束补完成通知](./141-api-task-notification.md) | done | feat/141-api-task-notification | 2026-12-08 |
 | 142 | fix | [API 子代理工具轮数跟随父代理配置](./142-subagent-follow-parent-rounds.md) | done | feat/142-subagent-follow-parent-rounds | 2026-12-08 |
 | 143 | fix | [PowerShell 管道输出 UTF-8 乱码](./143-pwsh-utf8-console.md) | done | fix/143-pwsh-utf8-console | 2026-12-08 |
+| 144 | fix | [全链路文本编码加固](./144-encoding-hardening.md) | done | fix/144-encoding-hardening | 2026-12-08 |
 
-共 127 个需求。
+共 128 个需求。

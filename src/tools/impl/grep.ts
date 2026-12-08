@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { trackProcess } from '../../infra/process-tracker.js';
+import { truncateUtf8Bytes } from '../../infra/text-encoding.js';
 
 // ========== D12：API 契约元数据（构建期生成 api.d.ts）==========
 export const apiMetas: ToolApiMeta[] = [
@@ -250,10 +251,8 @@ function formatGrepMatches(matches: GrepMatch[]): string {
  * UTF-8 安全截断，对齐 dsh previewLine。
  */
 function previewLine(line: string, maxBytes: number): string {
-  const buf = Buffer.from(line, 'utf8');
-  if (buf.length <= maxBytes) return line;
-  const truncated = buf.slice(0, maxBytes).toString('utf8');
-  return truncated + ' (line truncated)';
+  const truncated = truncateUtf8Bytes(line, maxBytes);
+  return truncated === line ? line : truncated + ' (line truncated)';
 }
 
 /**

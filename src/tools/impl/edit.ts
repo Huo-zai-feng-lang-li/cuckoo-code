@@ -6,6 +6,7 @@ import { isProtectedPath } from '../../infra/protected-paths.js';
 import { withFileLock } from '../../infra/file-lock.js';
 import { assertWriteAllowed } from '../../infra/agent-scope.js';
 import { checkReadableSize } from './read.js';
+import { decodeTextFileSync, encodeText, encodingLabel, isEditableEncoding } from '../../infra/text-encoding.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -16,7 +17,8 @@ export const apiMetas: ToolApiMeta[] = [
     category: '文件读写',
     name: 'edit',
     doc: [
-      '在现有 UTF-8 文本文件中精确替换 oldString 为 newString。',
+      '在现有文本文件中精确替换 oldString 为 newString；支持 UTF-8 / UTF-16，按原编码写回。',
+      'GBK/未知编码文件会拒绝编辑，避免把中文写成 � 或改变文件编码。',
       '默认 oldString 必须唯一匹配；多匹配需设置 replaceAll。',
       '返回 Claude-style 确认消息。',
     ].join('\n'),
@@ -166,7 +168,7 @@ class EditTool extends Tool {
   constructor() {
     super(
       'edit',
-      '对现有 UTF-8 文本文件做精确替换（oldString → newString）。默认 oldString 必须唯一匹配；多匹配可设置 replaceAll。',
+      '对现有文本文件做精确替换（oldString → newString）；支持 UTF-8 / UTF-16，GBK/未知编码会拒绝以避免写坏文件。默认 oldString 必须唯一匹配；多匹配可设置 replaceAll。',
       {
         type: 'object',
         properties: {
@@ -204,7 +206,7 @@ class EditTool extends Tool {
     return {
       name: 'tool:edit',
       order: 102,
-      text: '使用 edit 工具对现有 UTF-8 文本文件做定向修改：用 newString 替换字面量 oldString。'
+      text: '使用 edit 工具对现有文本文件（UTF-8 / UTF-16）做定向修改：用 newString 替换字面量 oldString。'
         + 'oldString 应是一行或多行【连续】的原文（可跨行，不必逐行改）；【务必注意空白与缩进】——'
         + '缩进、空格不一致是替换失败的最常见原因，请直接复制 read 到的原文。'
         + '默认 oldString 必须唯一匹配：若出现多次，请提供更长的上下文使其唯一，或设置 replaceAll: true 全部替换。'
@@ -261,8 +263,17 @@ class EditTool extends Tool {
       return ToolResult.error('编辑失败: ' + tooLarge);
     }
 
-    // 读取原始内容，在 LF 世界匹配（oldString / newString 归一成 LF）
-    const raw = fs.readFileSync(resolvedPath, 'utf-8');
+    // 读取原始内容，在 LF 世界匹配（oldString / newString 归一成 LF）。
+    // 只允许能按原编码无损写回的格式；GBK/未知编码直接拒绝，避免写坏文件。
+    const decoded = decodeTextFileSync(resolvedPath);
+    if (decoded.binary) {
+      return ToolResult.error('编辑失败: 检测到二进制或未知编码文件，拒绝按文本编辑 — ' + resolvedPath);
+    }
+    if (!isEditableEncoding(decoded.encoding)) {
+      return ToolResult.error('编辑失败: 文件编码是 ' + encodingLabel(decoded.encoding) +
+        '，edit 只支持 UTF-8 / UTF-16，直接改写可能损坏中文。请先转成 UTF-8 再编辑: ' + resolvedPath);
+    }
+    const raw = decoded.text;
     const content = normalizeLineEndings(raw);
     const oldNorm = normalizeLineEndings(input.oldString);
     const newNorm = normalizeLineEndings(input.newString);
@@ -281,11 +292,11 @@ class EditTool extends Tool {
       return ToolResult.success(formatDryRunOutput(input.filePath, input.oldString, input.newString, occurrences, input.replaceAll));
     }
 
-    // 写回：只改写命中区间，未编辑区域的行尾原样保留
+    // 写回：只改写命中区间，未编辑区域的行尾原样保留；编码和 BOM 按原文件写回
     const newContent = applyEditPreservingEol(raw, oldNorm, newNorm, input.replaceAll, detectLineEndings(raw));
-    fs.writeFileSync(resolvedPath, newContent, 'utf-8');
+    fs.writeFileSync(resolvedPath, encodeText(newContent, decoded.encoding, decoded.bom));
 
-    console.log('[EditTool] 已编辑:', resolvedPath, '替换', occurrences, '处');
+    console.log('[EditTool] 已编辑:', resolvedPath, '替换', occurrences, '处', 'encoding=' + decoded.encoding);
     return ToolResult.success(formatEditOutput(input.filePath, input.replaceAll, occurrences));
   }
 }

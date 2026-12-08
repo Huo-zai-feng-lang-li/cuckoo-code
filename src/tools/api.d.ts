@@ -37,7 +37,7 @@ interface ReadOptions {
   limit?: number;
 }
 
-/** 读取 UTF-8 文本文件并返回带行号的内容窗口。 通过 offset 和 limit 分段读取大文件。输出为格式化文本： <path>...</path> <type>file</type> <content> 行号: 内容 ... (footer 提示是否继续读取) </content> @param filePath 相对（基于项目根目录）或绝对路径 @param options 可选，offset/limit @throws 文件不存在、不是文件、offset 越界或读取失败时抛出异常 */
+/** 读取文本文件并返回带行号的内容窗口；自动识别 UTF-8 / UTF-16 / GBK，二进制文件会拒绝。 通过 offset 和 limit 分段读取大文件。输出为格式化文本： <path>...</path> <type>file</type> <content> 行号: 内容 ... (footer 提示是否继续读取) </content> @param filePath 相对（基于项目根目录）或绝对路径 @param options 可选，offset/limit @throws 文件不存在、不是文件、offset 越界或读取失败时抛出异常 */
 declare function read(filePath: string, options?: ReadOptions): Promise<string>;
 
 /** readLines 返回的单行数据 */
@@ -60,13 +60,13 @@ interface ReadLinesResult {
   truncatedByBytes: boolean;
 }
 
-/** 读取 UTF-8 文本文件并返回结构化行数组，供 AI 在内存中精确处理。 @param filePath 相对（基于项目根目录）或绝对路径 @param options 可选，offset/limit @throws 文件不存在、不是文件、offset 越界或读取失败时抛出异常 */
+/** 读取文本文件并返回结构化行数组，自动识别 UTF-8 / UTF-16 / GBK；二进制文件会拒绝。 @param filePath 相对（基于项目根目录）或绝对路径 @param options 可选，offset/limit @throws 文件不存在、不是文件、offset 越界或读取失败时抛出异常 */
 declare function readLines(filePath: string, options?: ReadOptions): Promise<ReadLinesResult>;
 
-/** 创建或完全覆盖 UTF-8 文本文件。 返回格式化 envelope：<path>...</path><type>file</type><content>Created/Updated file</content> @param filePath 相对（基于项目根目录）或绝对路径 @param content 完整 UTF-8 文本内容；空字符串合法（写入空文件） @throws 路径为空、写入失败时抛出异常 */
+/** 创建或完全覆盖文本文件；新文件写 UTF-8，覆盖已有 UTF-8/UTF-16 文件时按原编码和 BOM 写回。 已有 GBK/未知编码/二进制文件会拒绝覆盖，避免静默改变编码。 返回格式化 envelope：<path>...</path><type>file</type><content>Created/Updated file</content> @param filePath 相对（基于项目根目录）或绝对路径 @param content 完整文本内容；空字符串合法（写入空文件） @throws 路径为空、写入失败时抛出异常 */
 declare function write(filePath: string, content: string): Promise<string>;
 
-/** 在现有 UTF-8 文本文件中精确替换 oldString 为 newString。 默认 oldString 必须唯一匹配；多匹配需设置 replaceAll。 返回 Claude-style 确认消息。 @param filePath 相对或绝对路径 @param oldString 要替换的字面文本 @param newString 替换后的字面文本（可空字符串删除匹配） @param replaceAll 是否替换所有匹配，默认 false @param dryRun 是否只预览不写入，默认 false；true 时返回将替换的处数和内容，不修改文件 @throws 文件不存在、oldString 未找到、多匹配未设置 replaceAll、oldString===newString 时抛出异常 */
+/** 在现有文本文件中精确替换 oldString 为 newString；支持 UTF-8 / UTF-16，按原编码写回。 GBK/未知编码文件会拒绝编辑，避免把中文写成 � 或改变文件编码。 默认 oldString 必须唯一匹配；多匹配需设置 replaceAll。 返回 Claude-style 确认消息。 @param filePath 相对或绝对路径 @param oldString 要替换的字面文本 @param newString 替换后的字面文本（可空字符串删除匹配） @param replaceAll 是否替换所有匹配，默认 false @param dryRun 是否只预览不写入，默认 false；true 时返回将替换的处数和内容，不修改文件 @throws 文件不存在、oldString 未找到、多匹配未设置 replaceAll、oldString===newString 时抛出异常 */
 declare function edit(filePath: string, oldString: string, newString: string, replaceAll?: boolean, dryRun?: boolean): Promise<string>;
 
 
