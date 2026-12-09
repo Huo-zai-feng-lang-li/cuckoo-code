@@ -814,7 +814,7 @@
   .enh-field > label { font-size: 12px; color: var(--text-2); font-weight: 600; }
   .enh-field .enh-hint { font-size: 10.5px; color: var(--text-dim); font-weight: 400; }
   /* 上下文预算校验条：承载的是配置校验结果，不是普通说明文字，
-     所以用底色 + 左侧色条 + 数字强调，与上方 label 的灰字 hint 拉开层级。
+     所以用底色 + 数字强调，与上方 label 的灰字 hint 拉开层级。
      三态只换 class，颜色统一走主题变量（深浅色主题自适应），不硬编码。 */
   .budget-bar {
     display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px;
@@ -1722,6 +1722,25 @@
     apiSessionEls.trigger.setAttribute('data-tooltip', (open ? '收起会话' : '打开会话') + ' (Ctrl+B)');
     if (apiSessionEls.label) apiSessionEls.label.textContent = '会话';
   }
+  /** 后台模型标题到达：只改本地列表与对应行，不整表重渲染，避免打断删除/多选操作。 */
+  function applyApiSessionTitle(sessionId, title) {
+    if (!sessionId || !title) return;
+    var hit = false;
+    for (var i = 0; i < apiSessionList.length; i++) {
+      if (apiSessionList[i].id === sessionId) {
+        apiSessionList[i].title = String(title);
+        hit = true;
+      }
+    }
+    if (!hit || !apiSessionEls || !apiSessionEls.list) return;
+    var rows = apiSessionEls.list.querySelectorAll('.api-session-row');
+    for (var k = 0; k < rows.length; k++) {
+      if (rows[k].getAttribute('data-session-id') !== sessionId) continue;
+      var titleEl = rows[k].querySelector('.api-session-title');
+      if (titleEl) titleEl.textContent = String(title);
+      break;
+    }
+  }
   function renderApiSessionList() {
     if (!apiSessionEls.list) return;
     apiSessionEls.list.innerHTML = '';
@@ -1738,6 +1757,7 @@
         var row = document.createElement('div');
         var selected = !!(apiSessionSelecting && apiSessionSelected[meta.id]);
         row.className = 'api-session-row' + (meta.id === apiSessionId ? ' active' : '') + (selected ? ' selected' : '');
+        row.setAttribute('data-session-id', meta.id);
         var open = document.createElement('button');
         open.type = 'button';
         open.className = 'api-session-open';
@@ -2609,12 +2629,12 @@
           var t = pendingTools[k];
           addToolStart(t.code, false); // 历史恢复：直接展开，不播入场动画
           if (t.success !== null && t.success !== undefined) {
-            addToolEnd(t.success, t.output, t.error);
+            addToolEnd(t.success, t.output, t.error, t.code);
           } else {
             // 历史里 success===null = 上次页面崩溃/刷新时工具还没收尾。
             // 必须落终态，否则恢复出来的卡片永远显示"运行中"，
             // 且会让 isBusy() 判据与 DOM 表现脱节（曾致目标推进永久卡死）。
-            addToolEnd(false, '', '上次会话中断，工具未执行完成');
+            addToolEnd(false, '', '上次会话中断，工具未执行完成', t.code);
           }
         } catch (err) { /* 单条工具恢复失败，跳过 */ }
       }
@@ -3653,8 +3673,12 @@
   }
 
   function esc(s) {
+    // 必须连引号一起转义：data-tool-code 等属性里放的是工具代码，
+    // API 模式的 JSON 参数（runAgent({"name":...})）在第一个 " 处会把属性截断，
+    // 导致 tool-end 按 code 精确匹配全部失效、结果挂错卡。
     return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   // 工具分类（用于配色）：file/search/exec/net/db/browser/plan/mem/snap/mcp/agent/misc
@@ -5097,14 +5121,35 @@
       if (am) arg = am[2];
     } catch (e) { /* ignore */ }
     if (arg.length > 60) arg = arg.slice(0, 60) + '…';
-    // 子代理：第一个字符串参数是 agentName
+    // 子代理：网页模式是 runAgent("name", "task")；API 模式是 runAgent({"name":..,"task":..})。
+    // 两种都要能拿到代理名与任务，否则卡片只剩一个 runAgent 标题、看不出在干什么。
     var agentName = '';
     if (name === 'runAgent' || name === 'runAgents') {
       try {
-        var ar = new RegExp(name + '\\s*\\(\\s*([\'"\`])([^\'"\`]+)\\1');
+        var ar = new RegExp(name + '\\s*\\(\\s*([\'"`])([^\'"`]+)\\1');
         var a = ar.exec(s);
-        if (a) agentName = a[2];
+        if (a) {
+          agentName = a[2];
+          if (name === 'runAgent') {
+            var rest = s.slice(a.index + a[0].length);
+            var tm = /^\s*,\s*([\'"`])([\s\S]*?)\1/.exec(rest);
+            if (tm) arg = tm[2];
+          }
+        }
       } catch (e) { /* ignore */ }
+      if (!agentName) {
+        var jn = /["']name["']\s*:\s*["']([^"']+)["']/.exec(s);
+        if (jn) agentName = jn[1];
+      }
+      if (!arg) {
+        var jt = /["']task["']\s*:\s*["']([\s\S]*?)["']\s*[,}]/.exec(s);
+        if (jt) arg = jt[1];
+      }
+      if (name === 'runAgents') {
+        var taskCount = (s.match(/["']task["']\s*:/g) || []).length;
+        if (taskCount > 0) arg = taskCount + ' 个任务';
+      }
+      if (arg.length > 60) arg = arg.slice(0, 60) + '…';
     }
     return { name: name, arg: arg, agentName: agentName, isAgent: name === 'runAgent' || name === 'runAgents' };
   }
@@ -5121,7 +5166,7 @@
     if (tc.isAgent) {
       // 子代理：专用卡片，等待主进程 subagents 事件绑定 windowId
       wrap.innerHTML =
-        '<div class="tool-card tool-card-subagent' + openNow + '" id="' + id + '" data-agent-pending="1" data-tool-code="' + esc(code) + '">' +
+        '<div class="tool-card tool-card-subagent' + openNow + '" id="' + id + '" data-agent-pending="1" data-agent-name="' + esc(tc.agentName) + '" data-tool-code="' + esc(code) + '">' +
           '<div class="tool-head">' +
             '<span class="tool-icon" data-cat="agent">' + toolIcon(tc.name) + '</span>' +
             '<span class="tool-name">' + esc(tc.agentName || tc.name) + '</span>' +
@@ -5238,6 +5283,61 @@
     toggleDetail(card, 'open', 320);
   });
 
+  /**
+   * 把 runAgents 的聚合输出按「### 代理名」拆成每张子代理卡自己的结果。
+   * 动态卡没有独立 tool-end，tool-end 到达时用这份映射兜底回填。
+   * names 只接受已知卡片名，避免子代理输出内部的「### 子标题」被误当成新代理。
+   */
+  function splitAgentSections(text, names) {
+    var map = {};
+    var wanted = null;
+    if (names && names.length) {
+      wanted = {};
+      for (var n = 0; n < names.length; n++) wanted[names[n]] = true;
+    }
+    var re = /^###\s+(.+?)(（失败）)?\s*$/gm;
+    var heads = [];
+    var m;
+    while ((m = re.exec(text))) {
+      var name = m[1].trim();
+      if (wanted && !wanted[name]) continue;
+      heads.push({ name: name, failed: !!m[2], start: m.index, bodyStart: re.lastIndex });
+    }
+    for (var i = 0; i < heads.length; i++) {
+      var end = i + 1 < heads.length ? heads[i + 1].start : text.length;
+      var body = text.slice(heads[i].bodyStart, end).trim();
+      if (heads[i].name) map[heads[i].name] = { text: body, failed: heads[i].failed };
+    }
+    return map;
+  }
+
+  function fillAgentBatchResults(output) {
+    var cards = stream.querySelectorAll('.tool-card-subagent');
+    var names = [];
+    for (var c = 0; c < cards.length; c++) {
+      var cardName = cards[c].getAttribute('data-agent-name') || '';
+      if (cardName && names.indexOf(cardName) < 0) names.push(cardName);
+    }
+    var map = splitAgentSections(String(output || ''), names);
+    for (var i = 0; i < cards.length; i++) {
+      var name = cards[i].getAttribute('data-agent-name') || '';
+      var hit = map[name];
+      if (!hit) continue;
+      var sec = cards[i].querySelector('.out-sec');
+      var pre = cards[i].querySelector('.out-pre');
+      if (sec && pre && !pre.textContent) {
+        sec.style.display = '';
+        pre.textContent = hit.text || '(无输出)';
+        pre.classList.toggle('err', hit.failed);
+      }
+      if (hit.failed) {
+        var badge = cards[i].querySelector('.tool-badge');
+        if (badge) { badge.className = 'tool-badge err tool-agent-badge'; badge.textContent = '失败'; }
+      }
+    }
+    return map;
+  }
+
   function addToolEnd(success, output, error, code) {
     // 匹配策略（按优先级）：
     // 1) 按 code 精确匹配且仍处于 run 状态 → 解决多代码块时 LIFO 错配
@@ -5277,12 +5377,28 @@
     var badge = target.querySelector('.tool-badge');
     badge.className = 'tool-badge ' + (success ? 'ok' : 'err');
     badge.textContent = success ? '完成' : '失败';
+    // runAgents 的聚合结果先按代理名拆开：第一张卡只显示自己的 section，
+    // 其余动态卡各自回填；事件丢帧时也不空。
+    var batchMap = null;
+    if (code && success && output) {
+      var tc = parseToolCall(String(code));
+      if (tc && tc.name === 'runAgents') batchMap = fillAgentBatchResults(output);
+    }
     var outSec = target.querySelector('.out-sec');
     var outPre = target.querySelector('.out-pre');
     if (outSec && outPre) {
+      var displayOutput = success ? (output || '(无输出)') : (error || '未知错误');
+      var ownFailed = false;
+      if (batchMap && target.classList.contains('tool-card-subagent')) {
+        var ownName = target.getAttribute('data-agent-name') || '';
+        if (ownName && batchMap[ownName]) {
+          displayOutput = batchMap[ownName].text || '(无输出)';
+          ownFailed = !!batchMap[ownName].failed;
+        }
+      }
       outSec.style.display = '';
-      outPre.textContent = success ? (output || '(无输出)') : (error || '未知错误');
-      if (!success) outPre.classList.add('err');
+      outPre.textContent = displayOutput;
+      outPre.classList.toggle('err', !success || ownFailed);
     }
     // 执行完成后自动折叠，但给用户 500ms 看结果；折叠动画 320ms。
     // 用户手动点过卡片时，不再自动抢视口。
@@ -5312,6 +5428,7 @@
   /** 更新单张子代理卡片的可见状态 */
   function updateAgentCard(card, s) {
     if (!card || !s) return;
+    card.__ckLastAgent = s;
     var badge = card.querySelector('.tool-agent-badge');
     var remainEl = card.querySelector('.tool-agent-remaining');
     var liveSec = card.querySelector('.tool-agent-live-sec');
@@ -5319,6 +5436,8 @@
     var liveLabel = card.querySelector('.tool-agent-live-label');
     var stopBtn = card.querySelector('.tool-stop-btn');
     var taskEl = card.querySelector('.tool-agent-task');
+    if (s.agentName) card.setAttribute('data-agent-name', String(s.agentName));
+    if (s.status) card.setAttribute('data-agent-status', String(s.status));
     if (taskEl && s.task) taskEl.textContent = String(s.task).slice(0, 80);
 
     var elapsed = Math.max(0, Math.round((Date.now() - (s.startedAt || Date.now())) / 1000));
@@ -5375,6 +5494,37 @@
     if (card.hasAttribute('data-agent-pending') && card.hasAttribute('data-subagent-id')) {
       card.removeAttribute('data-agent-pending');
     }
+    // 动态卡（runAgents 拆出的子卡）没有 tool-end，结果只能从运行态事件里补。
+    // 完成后必须有 Result 区块，否则卡片只剩一个空壳，点开什么都看不到。
+    if (!isRunning && isDynamic) {
+      fillDynamicAgentResult(card, s);
+      scheduleAgentAutoCollapse(card);
+    }
+  }
+
+  /** 用最后一次运行态回填动态卡 Result；已有 tool-end 聚合结果时不覆盖。 */
+  function fillDynamicAgentResult(card, s) {
+    if (!card || !s) return;
+    var outSec = card.querySelector('.out-sec');
+    var outPre = card.querySelector('.out-pre');
+    if (!outSec || !outPre || outPre.textContent) return;
+    outSec.style.display = '';
+    outPre.textContent = s.status === 'error'
+      ? ('ERROR: ' + (s.error || '子代理执行失败'))
+      : (s.result || s.preview || '(无输出)');
+    outPre.classList.toggle('err', s.status === 'error');
+  }
+
+  /** 子代理卡完成后延迟折叠：先让用户看到结果，再收起；用户手动点过就不抢。 */
+  function scheduleAgentAutoCollapse(card) {
+    if (!card || card.__ckUserToggled) return;
+    if (card.__ckAutoCollapseTimer) return;
+    if (!card.classList.contains('open')) return;
+    card.__ckAutoCollapseTimer = setTimeout(function () {
+      card.__ckAutoCollapseTimer = null;
+      if (!card.isConnected || card.__ckUserToggled) return;
+      if (card.classList.contains('open')) toggleDetail(card, 'open', 320);
+    }, 500);
   }
 
   /** 为 runAgents 批次里额外的子代理动态创建卡片（前 N 个 pending 卡用尽时） */
@@ -5383,7 +5533,7 @@
     var wrap = document.createElement('div');
     wrap.className = 'tool';
     wrap.innerHTML =
-      '<div class="tool-card tool-card-subagent open" id="' + id + '" data-agent-dynamic="1">' +
+      '<div class="tool-card tool-card-subagent open" id="' + id + '" data-agent-dynamic="1" data-agent-name="' + esc(agent.agentName || 'runAgent') + '">' +
         '<div class="tool-head">' +
           '<span class="tool-icon" data-cat="agent">' + toolIcon('runAgent') + '</span>' +
           '<span class="tool-name">' + esc(agent.agentName || 'runAgent') + '</span>' +
@@ -5399,6 +5549,10 @@
           '<div class="tool-sec tool-agent-live-sec" style="display:none">' +
             '<div class="tool-sec-label tool-agent-live-label">Live</div>' +
             '<pre class="tool-pre tool-agent-preview"></pre>' +
+          '</div>' +
+          '<div class="tool-sec out-sec" style="display:none">' +
+            '<div class="tool-sec-label">Result</div>' +
+            '<pre class="tool-pre out-pre"></pre>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -5445,9 +5599,14 @@
           var isDyn = card.hasAttribute('data-agent-dynamic');
           if (b) {
             if (isDyn) {
-              // 动态卡无 tool-end 兜底，直接标最终态
-              b.className = 'tool-badge ok tool-agent-badge';
-              b.textContent = '完成';
+              // 动态卡无 tool-end 兜底：按最后一次运行态的真实状态标最终态，
+              // 不能一律标成功（失败的任务必须显示失败）。
+              var isErr = card.getAttribute('data-agent-status') === 'error';
+              b.className = 'tool-badge ' + (isErr ? 'err' : 'ok') + ' tool-agent-badge';
+              b.textContent = isErr ? '失败' : '完成';
+              // done 事件丢失时，至少用最后一次 preview/result 填上，避免完成却空卡
+              fillDynamicAgentResult(card, card.__ckLastAgent || {});
+              scheduleAgentAutoCollapse(card);
             } else {
               // 普通卡保留 run class，等 tool-end 覆盖为最终 ok/err
               b.className = 'tool-badge run tool-agent-badge';
@@ -5780,6 +5939,10 @@
         // 正文切换由显式 onSessionChanged/reset 完成，避免把旧界面历史写到新 session 的 key。
         case 'api-session':
           if (apiTransportMode) refreshApiSessionList();
+          break;
+        // 后台模型总结标题生成完成：就地更新会话列表（不重新拉取，避免列表闪烁）
+        case 'api-session-title':
+          if (apiTransportMode) applyApiSessionTitle(payload.sessionId, payload.title);
           break;
         // 主进程恢复了/切换了项目目录：重新拉一次状态，决定首屏是否还要“选择项目目录”
         case 'project-dir':

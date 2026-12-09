@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   executeImpl: null,
   materializeImpl: null,
   cuckooImpl: null,
+  titleImpl: null,
   toolMode: 'native',
   snapToolMode: null,
   sent: [],
@@ -14,6 +15,8 @@ const h = vi.hoisted(() => ({
   createdOpts: null,
   savedMessages: null,
   savedOpts: null,
+  titleUpdates: [],
+  titleArgs: null,
 }));
 
 vi.mock('../../src/api-transport/client.js', async (importOriginal) => {
@@ -71,6 +74,12 @@ vi.mock('../../src/api-transport/system-prompt.js', () => ({
   buildCuckooApiSystemPrompt: () => 'cuckoo system prompt',
 }));
 
+// 标题生成会额外发一次 streamChat，默认在单测里禁用；需要验证时由用例注入 titleImpl。
+vi.mock('../../src/api-transport/session-title.js', () => ({
+  generateSessionTitle: (...args) => (h.titleImpl ? h.titleImpl(...args) : Promise.resolve('')),
+  sanitizeSessionTitle: (s) => String(s == null ? '' : s).trim().slice(0, 12),
+}));
+
 vi.mock('../../src/api-transport/attachments.js', () => ({
   saveIncomingAttachments: async () => ({ success: true, stored: [] }),
   materializeMessages: async (messages, max) => (h.materializeImpl ? h.materializeImpl(messages, max) : messages),
@@ -91,6 +100,10 @@ vi.mock('../../src/api-transport/session-store.js', () => ({
   listApiSessions: () => ({ activeSessionId: 's', sessions: [] }),
   getApiSessionProjectDir: () => null,
   setApiSessionProjectDir: () => true,
+  updateApiSessionTitle: (_profile, sessionId, title, source) => {
+    h.titleUpdates.push({ sessionId, title, source });
+    return true;
+  },
   pruneProfileAttachments: () => ({ removed: 0, bytes: 0 }),
 }));
 
@@ -105,6 +118,8 @@ vi.mock('../../src/tools/index.js', () => ({
 
 function makeCtx() {
   h.sent = [];
+  h.titleUpdates = [];
+  h.titleArgs = null;
   return {
     profileId: 'p',
     win: { id: 1, isDestroyed: () => false },
@@ -474,8 +489,32 @@ test('cuckoo-js 模式走独立循环，不调用 native streamChat', async () =
   h.snapToolMode = null;
 });
 
-test('cuckoo-js 的 internal 工具消息不出现在恢复后的 UI 历史', async () => {
+test('cuckoo-js 标题请求带按会话固定的专用 conversation id', async () => {
   h.toolMode = 'cuckoo-js';
+  h.snapToolMode = 'cuckoo-js';
+  h.loadMessages = [];
+  h.titleArgs = null;
+  h.streamImpl = async () => { throw new Error('native streamChat 不应被调用'); };
+  h.cuckooImpl = async (input) => {
+    input.state.turn = null;
+    input.state.controller = null;
+    input.state.messages.push({ role: 'assistant', content: 'cuckoo ok' });
+    return { success: true, text: 'cuckoo ok' };
+  };
+  h.titleImpl = async (args) => { h.titleArgs = args; return ''; };
+  const ctx = { ...makeCtx(), profileId: 'cuckoo-title-id' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  const r = await runtime.sendApiMessage(ctx, 'hi');
+  assert.equal(r.success, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(h.titleArgs, '应发起标题请求');
+  assert.match(h.titleArgs.conversationId, /^cuckoo-js:.+:title$/, '标题会话 id 必须按 API 会话固定');
+  h.toolMode = 'native';
+  h.snapToolMode = null;
+  h.titleImpl = null;
+});
+
+test('cuckoo-js 的 internal 工具消息不出现在恢复后的 UI 历史', async () => {  h.toolMode = 'cuckoo-js';
   h.snapToolMode = 'cuckoo-js';
   h.loadMessages = [
     { role: 'system', content: 'sys' },
@@ -656,4 +695,67 @@ test('摘要模型失败时用本地抽取摘要兜底，不直接丢旧轮次',
   assert.match(summary.content, /npm run typecheck/);
   h.loadMessages = [];
   h.savedMessages = null;
+});
+
+test('首轮完成后异步生成模型总结标题，并推 api-session-title 给界面', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  h.streamImpl = async () => ({ text: '已经修好了', think: '', finishReason: 'stop', toolCalls: [] });
+  h.titleImpl = async (args) => {
+    h.titleArgs = args;
+    return '子代理卡片修复';
+  };
+  const ctx = { ...makeCtx(), profileId: 'auto-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '子代理完成后点不开');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(h.titleArgs, '应发起标题请求');
+    assert.equal(h.titleArgs.firstUser, '子代理完成后点不开');
+    assert.equal(h.titleArgs.assistant, '已经修好了');
+    assert.equal(h.titleArgs.conversationId, undefined, 'native 模式标题请求不应带网关会话 id');
+    const evt = h.sent.find((e) => e.type === 'api-session-title');
+    assert.ok(evt, '应推送标题事件：' + JSON.stringify(h.sent.filter((e) => e.type === 'api-session-title')));
+    assert.equal(evt.title, '子代理卡片修复');
+    assert.equal(h.titleUpdates.at(-1).source, 'auto');
+    assert.equal(h.titleUpdates.at(-1).title, '子代理卡片修复');
+  } finally {
+    h.titleImpl = null;
+  }
+});
+
+test('nameConversation 在 API 模式直写会话标题并锁定 manual，自动标题不再覆盖', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let calls = 0;
+  h.streamImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        text: '', think: '', finishReason: 'tool_calls',
+        toolCalls: [{ id: 'c-title', type: 'function', function: { name: 'nameConversation', arguments: '{"title":"子代理卡片修复"}' } }],
+      };
+    }
+    return { text: '收到', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  h.executeImpl = async () => { throw new Error('nameConversation 不应走注册表'); };
+  h.titleImpl = async () => { throw new Error('manual 标题不应触发自动总结'); };
+  const ctx = { ...makeCtx(), profileId: 'manual-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '帮我改标题');
+    assert.equal(r.success, true);
+    const updates = h.titleUpdates.filter((u) => u.source === 'manual');
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].title, '子代理卡片修复');
+    const toolMsg = h.savedMessages.find((m) => m.role === 'tool' && m.tool_call_id === 'c-title');
+    assert.ok(toolMsg, '应回填 nameConversation 的工具结果');
+    assert.match(String(toolMsg.content), /已设置会话标题/);
+    assert.equal(h.savedOpts.titleSource, 'manual');
+  } finally {
+    h.titleImpl = null;
+  }
 });

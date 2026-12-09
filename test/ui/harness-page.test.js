@@ -810,3 +810,95 @@ test('API 设置：关闭即保存，无底部保存按钮', () => {
   assert.ok(script.includes('saveApiTransportForm(true)'), '关闭弹窗应自动保存');
   assert.ok(/function closeApiSettings\s*\(/.test(script), '应统一关闭入口');
 });
+
+/** 从内联脚本里抠出一个独立函数：函数体到下一个顶层 function 为止（避免正则里的 } 干扰配平）。 */
+function extractFunction(name) {
+  const idx = script.indexOf('function ' + name + '(');
+  assert.ok(idx >= 0, '应存在函数 ' + name);
+  const next = script.indexOf('\n  function ', idx + 10);
+  return script.slice(idx, next > 0 ? next : script.length);
+}
+
+test('esc 必须转义引号：data-tool-code 不能被 JSON 参数截断', () => {
+  const esc = vm.runInNewContext(extractFunction('esc') + '\n; esc', {});
+  assert.equal(esc('runAgent({"name":"x"})'), 'runAgent({&quot;name&quot;:&quot;x&quot;})');
+  assert.equal(esc("read({'filePath':'a'})"), 'read({&#39;filePath&#39;:&#39;a&#39;})');
+  assert.ok(script.includes("data-tool-code=\"' + esc(code) + '\""), '属性必须走 esc');
+  assert.ok(script.includes("addToolEnd(t.success, t.output, t.error, t.code)"), '历史恢复必须带 code 精确匹配');
+});
+
+test('parseToolCall 兼容 API 的 JSON 参数：代理名与任务都要抽出来', () => {
+  const parse = vm.runInNewContext(extractFunction('parseToolCall') + '\n; parseToolCall', {});
+  const api = parse('runAgent({"name":"probe-a","task":"检查子代理卡片"})');
+  assert.equal(api.isAgent, true);
+  assert.equal(api.agentName, 'probe-a');
+  assert.equal(api.arg, '检查子代理卡片');
+
+  const js = parse('runAgent("probe-b", "检查样式")');
+  assert.equal(js.agentName, 'probe-b');
+  assert.equal(js.arg, '检查样式', '旧式调用第二个参数才是任务');
+
+  const multi = parse('runAgents({"tasks":[{"name":"a","task":"A"},{"name":"b","task":"B"}]})');
+  assert.equal(multi.agentName, 'a');
+  assert.equal(multi.arg, '2 个任务');
+});
+
+test('splitAgentSections 按 ### 代理名拆 runAgents 聚合结果', () => {
+  const split = vm.runInNewContext(extractFunction('splitAgentSections') + '\n; splitAgentSections', {});
+  const map = split('### probe-a\nA 的结果\n\n### probe-b（失败）\nB 的错误');
+  assert.equal(map['probe-a'].text, 'A 的结果');
+  assert.equal(map['probe-a'].failed, false);
+  assert.equal(map['probe-b'].text, 'B 的错误');
+  assert.equal(map['probe-b'].failed, true);
+});
+
+test('splitAgentSections 只认已知代理名，子代理内部 ### 不误拆', () => {
+  const split = vm.runInNewContext(extractFunction('splitAgentSections') + '\n; splitAgentSections', {});
+  const map = split(
+    '### probe-a\nA 的结果\n### 子标题\nA 内部的说明\n### probe-b\nB 的结果',
+    ['probe-a', 'probe-b'],
+  );
+  assert.equal(map['probe-a'].text, 'A 的结果\n### 子标题\nA 内部的说明');
+  assert.equal(map['probe-b'].text, 'B 的结果');
+  assert.equal(map['子标题'], undefined);
+});
+
+test('runAgents 第一张卡只显示自己的结果，不再显示整批聚合', () => {
+  assert.ok(
+    script.includes("if (tc && tc.name === 'runAgents') batchMap = fillAgentBatchResults(output);"),
+    'tool-end 到达时应先按代理名拆聚合输出',
+  );
+  assert.ok(
+    script.includes('displayOutput = batchMap[ownName].text || \'(无输出)\';'),
+    '第一张卡应回填自己的 section',
+  );
+  assert.ok(
+    script.includes("stream.querySelectorAll('.tool-card-subagent')"),
+    '回填应覆盖第一张绑定卡和后续动态卡',
+  );
+});
+
+test('runAgents 首卡按自己的 section 标失败，不被整批 success 覆盖', () => {
+  assert.ok(script.includes('ownFailed = !!batchMap[ownName].failed;'), '应读取自己 section 的失败态');
+  assert.ok(script.includes("outPre.classList.toggle('err', !success || ownFailed);"), '结果区应按自身失败态标红');
+});
+
+test('动态子代理卡必须有 Result 区块，完成事件要补结果并延迟折叠', () => {
+  assert.ok(
+    script.includes('class="tool-sec out-sec" style="display:none"'),
+    'createDynamicAgentCard 必须渲染 Result 区块',
+  );
+  const updateIdx = script.indexOf('function updateAgentCard');
+  const updateBody = script.slice(updateIdx, updateIdx + 4200);
+  assert.ok(updateBody.includes("s.result || s.preview || '(无输出)'"), '完成时要用运行态 result 回填');
+  assert.ok(updateBody.includes('scheduleAgentAutoCollapse(card)'), '动态卡完成后应自动折叠');
+  assert.ok(updateBody.includes("data-agent-status"), '要记录真实状态，失败不能一律标成功');
+});
+
+test('后台模型标题：事件就地更新会话列表', () => {
+  assert.ok(script.includes("case 'api-session-title'"), '事件分发应处理 api-session-title');
+  assert.ok(/function applyApiSessionTitle\s*\(/.test(script), '应就地更新列表标题');
+  const idx = script.indexOf('function applyApiSessionTitle');
+  const body = script.slice(idx, idx + 700);
+  assert.ok(body.includes('apiSessionList[i].title = String(title)'), '应更新本地列表项标题');
+});

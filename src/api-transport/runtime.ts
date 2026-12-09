@@ -15,11 +15,13 @@ import type { ApiConnectionPrefs } from '../app/ui-prefs.js';
 import { streamChat, ApiRequestError, ApiTimeoutError, cancelChatTurn } from './client.js';
 import type { ApiChatMessage, ApiToolCall, ApiUsage } from './client.js';
 import { buildOpenAiTools, executeApiToolCall, formatToolCall } from './tool-loop.js';
+import type { CuckooTurnState } from './cuckoo-js-loop.js';
 import { buildApiSystemPrompt, buildCuckooApiSystemPrompt } from './system-prompt.js';
 import { estimateJsonTokens, resolveContextBudget, splitTurns, trimMessagesToBudget, estimateMessageTokens, estimateTokens } from './context.js';
 import type { ContextBudget } from './context.js';
 import { buildExtractiveSummary, buildSummaryMessages, isSummaryMessage, mergeSummaryIntoSystem, planCompaction, SUMMARY_PREFIX, SUMMARY_OUTPUT_TOKENS, splitLeadingSystems } from './compaction.js';
-import { loadApiSessionSnapshot, saveApiSession, clearApiSession, createApiSession, setActiveApiSession, deleteApiSession, listApiSessions, getActiveApiSessionId, deriveSessionTitle, pruneProfileAttachments, setApiSessionProjectDir } from './session-store.js';
+import { loadApiSessionSnapshot, saveApiSession, clearApiSession, createApiSession, setActiveApiSession, deleteApiSession, listApiSessions, getActiveApiSessionId, deriveSessionTitle, pruneProfileAttachments, setApiSessionProjectDir, updateApiSessionTitle } from './session-store.js';
+import { generateSessionTitle, sanitizeSessionTitle } from './session-title.js';
 import { saveIncomingAttachments, materializeMessages } from './attachments.js';
 import type { IncomingAttachment, StoredAttachment } from './attachments.js';
 import type { ApiToolMode } from '../app/ui-prefs.js';
@@ -27,6 +29,10 @@ import type { ApiToolMode } from '../app/ui-prefs.js';
 interface SessionState {
   sessionId: string;
   title: string;
+  /** 标题来源：default=首条用户原文；auto=模型总结；manual=显式命名（自动标题不得覆盖） */
+  titleSource: 'default' | 'auto' | 'manual';
+  /** 后台标题请求进行中，防止同一会话并发多次请求 */
+  titlePending: boolean;
   createdAt: number;
   messages: ApiChatMessage[];
   controller: AbortController | null;
@@ -95,7 +101,7 @@ function snapshotHasVisibleHistory(snap: any): boolean {
     && (m.role === 'user' || m.role === 'assistant'));
 }
 
-function persist(ctx: any, state: SessionState): void {
+function persist(ctx: any, state: CuckooTurnState): void {
   if (state.disposed) return; // 窗口已关闭：旧 turn 的收尾不得把快照重新写回磁盘
   const profileId = profileOf(ctx);
   if (!profileId) return;
@@ -107,6 +113,7 @@ function persist(ctx: any, state: SessionState): void {
   saveApiSession(profileId, state.messages, {
     sessionId: state.sessionId,
     title: state.title,
+    titleSource: state.titleSource,
     createdAt: state.createdAt,
     usageTotal: state.usageTotal,
     projectDir: state.projectDir,
@@ -134,6 +141,8 @@ function getState(ctx: any, sessionId?: string): SessionState {
     st = {
       sessionId: sid,
       title: snap ? snap.title : '新对话',
+      titleSource: snap && snap.titleSource === 'manual' ? 'manual' : (snap && snap.titleSource === 'auto' ? 'auto' : 'default'),
+      titlePending: false,
       createdAt: snap ? snap.createdAt : Date.now(),
       messages: snap ? snap.messages : [],
       controller: null,
@@ -160,6 +169,93 @@ function emit(ctx: any, payload: any): void {
     if (!hv || !hv.webContents || hv.webContents.isDestroyed()) return;
     hv.webContents.send('harness-event', payload);
   } catch (_) { /* ignore */ }
+}
+
+/** 消息正文可能是字符串或多段 content parts；标题只取纯文本。 */
+function messageText(content: any): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part: any) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part: any) => part.text)
+    .join('');
+}
+
+/** 首条用户可见消息（跳过技能/计划隐藏指令），用于标题总结。 */
+function firstVisibleUserText(st: SessionState): string {
+  for (const m of st.messages) {
+    if (!m || m.role !== 'user' || (m as any).internal) continue;
+    const text = String((m as any).displayText || messageText(m.content) || '')
+      .replace(/^\[附件\s*\d+\s*个\]\s*/, '')
+      .trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+/** 最近一条有正文的助手回复；工具中间轮的空正文会被跳过。 */
+function latestAssistantText(st: SessionState): string {
+  for (let i = st.messages.length - 1; i >= 0; i--) {
+    const m = st.messages[i];
+    if (!m || m.role !== 'assistant') continue;
+    const text = String((m as any).displayText || messageText(m.content) || '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+/**
+ * 首轮对话结束后用模型生成一次会话标题。
+ * 只对 titleSource=default 的会话触发；manual/auto 一律不动。
+ * 后台执行、失败静默，绝不阻塞或影响主对话。
+ */
+function maybeAutoSessionTitle(ctx: any, st: SessionState, config: any, conversationId?: string): void {
+  if (st.disposed || st.titlePending || st.titleSource !== 'default') return;
+  const firstUser = firstVisibleUserText(st);
+  const assistant = latestAssistantText(st);
+  if (!firstUser || !assistant || !config) return;
+  const profileId = profileOf(ctx);
+  if (!profileId) return;
+  st.titlePending = true;
+  const sessionId = st.sessionId;
+  generateSessionTitle({ config, firstUser, assistant, conversationId })
+    .then((title) => {
+      if (!title || st.disposed || st.titleSource === 'manual') return;
+      st.title = title;
+      st.titleSource = 'auto';
+      if (!updateApiSessionTitle(profileId, sessionId, title, 'auto')) return;
+      emit(ctx, { type: 'api-session-title', sessionId, title });
+    })
+    .catch(() => { /* 标题只是列表装饰，失败不影响对话 */ })
+    .finally(() => { st.titlePending = false; });
+}
+
+function parseToolArguments(raw: any): any {
+  if (raw && typeof raw === 'object') return raw;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' ? value : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+/**
+ * API 模式下 nameConversation 必须写 API 会话库，不能落到网页 sessionStore。
+ * 成功后标记 manual，后续自动标题不再覆盖。
+ */
+function applyConversationTitle(ctx: any, st: SessionState, call: ApiToolCall): { success: boolean; output: string; error?: string } {
+  const args = parseToolArguments(call && call.function ? call.function.arguments : null);
+  const title = sanitizeSessionTitle(args && args.title);
+  if (!title) return { success: false, output: 'ERROR: 标题为空', error: '标题为空' };
+  st.title = title;
+  st.titleSource = 'manual';
+  const profileId = profileOf(ctx);
+  if (profileId) updateApiSessionTitle(profileId, st.sessionId, title, 'manual');
+  emit(ctx, { type: 'api-session-title', sessionId: st.sessionId, title });
+  return { success: true, output: '已设置会话标题：' + title };
 }
 
 function ensureSystemMessage(state: SessionState, prompt: string, key: string): void {
@@ -423,7 +519,7 @@ function abortWindowWork(windowId: number | null): void {
 }
 
 /** 新对话/关窗后，旧 turn 的流式与工具事件不得再画进新界面 */
-function uiDropped(state: SessionState): boolean {
+function uiDropped(state: CuckooTurnState): boolean {
   return !!(state.disposed || state.pendingReset);
 }
 
@@ -663,6 +759,9 @@ export function resetApiSession(ctx: any): void {
   st.visionUnsupported = false;
   st.visionUnsupportedModel = '';
   st.usageTotal = {};
+  st.title = '新对话';
+  st.titleSource = 'default';
+  st.titlePending = false;
   clearApiSession(profileOf(ctx));
   st.controller = null;
   abortRunningWork(ctx);
@@ -836,7 +935,7 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
   prepareApiTurn(ctx, st, opts, content, displayText, stored);
 
   if (cuckooModule) {
-    return cuckooModule.runCuckooJsTurn({
+    const result = await cuckooModule.runCuckooJsTurn({
       ctx,
       state: st,
       controller,
@@ -849,6 +948,12 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         uiDropped,
       },
     });
+    // cuckoo-js 同样需要会话总结标题（首轮最终回复后补一次，失败静默）。
+    // 标题请求走按会话固定的专用 conversation id，避免每次请求都在网关新建网页会话。
+    if (result && result.success && result.text) {
+      maybeAutoSessionTitle(ctx, st, opts.config, 'cuckoo-js:' + st.sessionId + ':title');
+    }
+    return result;
   }
 
   const { config, toolsEnabled, maxToolRounds, budget, tools } = opts;
@@ -983,6 +1088,8 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         emit(ctx, { type: 'assistant-done', text: lastText, hasTool: false });
         emit(ctx, { type: 'status', text: '就绪', busy: false });
         emit(ctx, { type: 'task-idle' });
+        // 首轮完成后异步补一个模型总结标题（不阻塞收尾，失败静默）
+        if (lastText) maybeAutoSessionTitle(ctx, st, config);
         return { success: true, text: lastText };
       }
 
@@ -1014,7 +1121,10 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         if (controller.signal.aborted || uiDropped(st)) return { success: false, error: '已停止', code: 'stopped' };
         const code = formatToolCall(call);
         emit(ctx, { type: 'tool-start', code });
-        const exec = await executeApiToolCall(ctx, call, controller.signal);
+        // nameConversation 必须写 API 会话库；走注册表会落到网页 sessionStore（两份数据）
+        const exec = call.function && call.function.name === 'nameConversation'
+          ? applyConversationTitle(ctx, st, call)
+          : await executeApiToolCall(ctx, call, controller.signal);
         // 工具执行期间用户点了新对话/关窗：结果已经产生，但不能再画到新会话里，
         // 也不能 push 进已清空的 messages（否则出现没有 assistant 的孤儿 tool）
         if (controller.signal.aborted || uiDropped(st)) return { success: false, error: '已停止', code: 'stopped' };

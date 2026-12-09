@@ -56,6 +56,8 @@ export interface RunningSubagent {
   status: 'starting' | 'running' | 'done' | 'error';
   turn: number;
   preview: string;
+  /** 最终结果（截断到 4000 字），供 runAgents 拆出的动态卡展开查看 */
+  result?: string;
   error?: string;
   /** 该子代理的超时上限（毫秒），供 UI 显示剩余时间 */
   timeoutMs: number;
@@ -260,15 +262,16 @@ async function runApiAgentJob(opts: {
       signal: controller.signal,
       onProgress: (patch) => updateRunning(jobId, patch as any),
     });
-    updateRunning(jobId, { status: 'done', preview: (result.text || '').slice(0, 200) });
-    return result.partial ? '[子代理达到轮次上限，以下为部分结果]\n' + result.text : result.text;
+    const finalText = result.partial ? '[子代理达到轮次上限，以下为部分结果]\n' + result.text : result.text;
+    updateRunning(jobId, { status: 'done', preview: (result.text || '').slice(0, 200), result: (finalText || '').slice(0, 4000) });
+    return finalText;
   } catch (err: any) {
     const msg = job.reason === 'timeout'
       ? '子代理执行超时'
       : job.reason === 'cancelled'
         ? '子代理已被用户取消'
         : (err && err.message ? err.message : String(err));
-    updateRunning(jobId, { status: 'error', error: msg });
+    updateRunning(jobId, { status: 'error', error: msg, result: 'ERROR: ' + msg });
     throw new Error(msg);
   } finally {
     if (job.timer) clearTimeout(job.timer);
@@ -377,12 +380,14 @@ export async function runAgent(opts: {
     const r = await waitForDone(windowId, timeoutMs);
     if (r.text === '__SUBAGENT_TIMEOUT__') throw new Error('子代理执行超时');
     if (r.text === '__SUBAGENT_CANCELLED__') throw new Error('子代理已被用户取消');
-    updateRunning(windowId, { status: 'done', preview: (r.text || '').slice(0, 200) });
+    const finalText = r.partial ? '[子代理达到轮次上限，以下为部分结果]\n' + r.text : r.text;
+    updateRunning(windowId, { status: 'done', preview: (r.text || '').slice(0, 200), result: (finalText || '').slice(0, 4000) });
     // 达轮次上限被截断：显式标注，避免主对话把半截结果当完整结论
-    return r.partial ? '[子代理达到轮次上限，以下为部分结果]\n' + r.text : r.text;
+    return finalText;
   } catch (err: any) {
     if (windowId >= 0) {
-      updateRunning(windowId, { status: 'error', error: err && err.message ? err.message : String(err) });
+      const msg = err && err.message ? err.message : String(err);
+      updateRunning(windowId, { status: 'error', error: msg, result: 'ERROR: ' + msg });
     }
     throw err;
   } finally {

@@ -16,6 +16,7 @@ import {
   getActiveApiSessionId,
   getApiSessionProjectDir,
   setApiSessionProjectDir,
+  updateApiSessionTitle,
   deriveSessionTitle,
 } from '../../src/api-transport/session-store.js';
 
@@ -295,4 +296,72 @@ test('旧索引没有 projectDir 时按 null 处理，不抛错', () => {
   }));
   assert.equal(getApiSessionProjectDir(profile), null);
   assert.equal(listApiSessions(profile).sessions[0].projectDir, null);
+});
+
+test('标题来源随快照持久化；旧数据缺字段按 default 处理', () => {
+  const profile = 'title-source';
+  const sid = createApiSession(profile);
+  saveApiSession(profile, [{ role: 'user', content: '看看这个报错' }, { role: 'assistant', content: '是端口占用' }], {
+    sessionId: sid,
+    title: '端口占用排查',
+    titleSource: 'auto',
+  });
+  assert.equal(loadApiSessionSnapshot(profile, sid).titleSource, 'auto');
+  assert.equal(listApiSessions(profile).sessions.find((s) => s.id === sid).titleSource, 'auto');
+
+  // 旧索引/快照没有 titleSource：归一为 default，后续仍允许模型总结覆盖
+  const legacyProfile = 'title-source-legacy';
+  const dir = profileDir(legacyProfile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({
+    version: 2,
+    activeSessionId: 'old',
+    sessions: [{ id: 'old', title: '你好啊', createdAt: 1, updatedAt: 1, messageCount: 2 }],
+  }));
+  fs.writeFileSync(path.join(dir, 'old.json'), JSON.stringify({
+    version: 2, id: 'old', title: '你好啊', createdAt: 1, updatedAt: 1,
+    messages: [{ role: 'user', content: '你好啊' }], usageTotal: {},
+  }));
+  assert.equal(loadApiSessionSnapshot(legacyProfile, 'old').titleSource, 'default');
+  assert.equal(listApiSessions(legacyProfile).sessions[0].titleSource, 'default');
+});
+
+test('updateApiSessionTitle 只改标题与来源，不顶动 updatedAt', () => {
+  const profile = 'title-update';
+  const sid = createApiSession(profile);
+  saveApiSession(profile, [{ role: 'user', content: '帮我修子代理卡片' }, { role: 'assistant', content: '已定位' }], {
+    sessionId: sid,
+    createdAt: 1000,
+    updatedAt: 2000,
+    title: '帮我修子代理卡片',
+  });
+  assert.equal(updateApiSessionTitle(profile, sid, '子代理卡片修复', 'auto'), true);
+  const snap = loadApiSessionSnapshot(profile, sid);
+  assert.equal(snap.title, '子代理卡片修复');
+  assert.equal(snap.titleSource, 'auto');
+  assert.equal(snap.updatedAt, 2000, '标题刷新不应改变会话排序');
+  assert.deepEqual(snap.messages.map((m) => m.content), ['帮我修子代理卡片', '已定位']);
+  assert.equal(updateApiSessionTitle(profile, 'missing', 'x', 'auto'), false);
+});
+
+test('updateApiSessionTitle 在快照缺失或损坏时只改索引，不写空快照', () => {
+  const missingProfile = 'title-no-snapshot';
+  const missingId = createApiSession(missingProfile);
+  // createApiSession 会顺手写一个空快照；这里删掉，模拟“索引还在、快照丢了”的旧数据。
+  fs.rmSync(path.join(profileDir(missingProfile), missingId + '.json'), { force: true });
+  assert.equal(loadApiSessionSnapshot(missingProfile, missingId), null, '新会话本来没有快照');
+  assert.equal(updateApiSessionTitle(missingProfile, missingId, '模型总结标题', 'auto'), true);
+  assert.equal(loadApiSessionSnapshot(missingProfile, missingId), null, '标题更新不应补空快照');
+  const missingMeta = listApiSessions(missingProfile).sessions.find((s) => s.id === missingId);
+  assert.equal(missingMeta.title, '模型总结标题');
+  assert.equal(missingMeta.titleSource, 'auto');
+
+  const corruptProfile = 'title-corrupt-snapshot';
+  const corruptId = createApiSession(corruptProfile);
+  const corruptFile = path.join(profileDir(corruptProfile), corruptId + '.json');
+  fs.mkdirSync(path.dirname(corruptFile), { recursive: true });
+  fs.writeFileSync(corruptFile, '{半截 JSON', 'utf8');
+  assert.equal(updateApiSessionTitle(corruptProfile, corruptId, '不应覆盖坏文件', 'auto'), true);
+  assert.equal(fs.readFileSync(corruptFile, 'utf8'), '{半截 JSON', '损坏快照不应被空快照覆盖');
+  assert.equal(listApiSessions(corruptProfile).sessions.find((s) => s.id === corruptId).title, '不应覆盖坏文件');
 });

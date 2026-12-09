@@ -134,5 +134,6 @@
 | 143 | fix | [PowerShell 管道输出 UTF-8 乱码](./143-pwsh-utf8-console.md) | done | fix/143-pwsh-utf8-console | 2026-12-08 |
 | 144 | fix | [全链路文本编码加固](./144-encoding-hardening.md) | done | fix/144-encoding-hardening | 2026-12-08 |
 | 145 | feature | [API 上下文预算可见性（设置弹窗实时提示 + 状态栏容量显示）](./145-api-budget-visibility.md) | done | feat/145-api-budget-hint | 2026-12-09 |
+| 146 | feature | [API 会话模型总结标题 + 子代理卡片展开](./146-api-session-title-and-subagent-card.md) | done | feat/146-api-session-title | 2026-12-09 |
 
-共 129 个需求。
+共 130 个需求。

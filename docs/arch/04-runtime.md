@@ -97,6 +97,7 @@ native：tool 结果写回 messages；cuckoo-js：结果作为 internal user 消
 ```
 
 - **会话隔离**：`session-store.ts` 按 profile + session 保存历史、计划、目标；旧版单快照会自动迁移。
+- **会话标题**：索引与快照都带 `titleSource`（`default` 取自首条用户原文，`auto` 为模型总结，`manual` 为模型调用 `nameConversation`）；首轮最终回复后 `session-title.ts` 异步请求一次小模型标题，成功发 `api-session-title` 事件局部刷新列表；标题请求失败不影响主对话。标题更新遇到快照缺失/损坏时只改索引，不写空 messages 快照；cuckoo-js 标题请求带 `cuckoo-js:<sessionId>:title` 专用 `conversation_id`，避免每次请求新建网关会话。
 - **编辑旧消息必须截断主进程上下文**：API 没有网页消息 id，harness 不能只改 DOM/localStorage；`doTruncate()` / `doSubmitLatest()` 调 `harness-api-history-truncate`，`runtime.truncateApiHistory()` 按“从末尾第 N 条 user”删除目标及其后的 assistant/tool，再发送新内容，避免编辑变追加。
 - **项目目录持久化**：API 会话快照与索引都保存 `projectDir`。窗口启动优先恢复 active 会话目录，老会话没有目录时回退全局 `last-project-dir.json`（目录必须仍存在）；新建会话继承当前目录，切换/删除会话同步恢复，避免每次进入 API 窗口都回到“首次对话需选择项目目录”。
 - **左侧会话菜单**：只在 API 模式显示（`body:not(.ck-api-mode)` 时隐藏）；网页模式使用壳层「对话」页面，两套入口不共用。

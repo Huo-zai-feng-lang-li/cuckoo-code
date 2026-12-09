@@ -33,6 +33,9 @@ export interface CuckooRuntimeOptions {
 export interface CuckooTurnState {
   sessionId: string;
   title: string;
+  /** 标题来源与后台标题请求标记，由 runtime 统一维护 */
+  titleSource: 'default' | 'auto' | 'manual';
+  titlePending: boolean;
   createdAt: number;
   messages: ApiChatMessage[];
   controller: AbortController | null;

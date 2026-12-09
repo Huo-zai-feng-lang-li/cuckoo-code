@@ -19,9 +19,20 @@ const MAX_PERSISTED_MESSAGES = 300;
 const INDEX_VERSION = 2;
 const DEFAULT_TITLE = '新对话';
 
+/**
+ * 标题来源：default=首条用户原文派生（可被模型总结覆盖）；
+ * auto=模型总结生成；manual=模型/用户显式命名，任何自动标题都不得覆盖。
+ */
+export type ApiSessionTitleSource = 'default' | 'auto' | 'manual';
+
+function normalizeTitleSource(raw: any): ApiSessionTitleSource {
+  return raw === 'auto' || raw === 'manual' ? raw : 'default';
+}
+
 export interface ApiSessionMeta {
   id: string;
   title: string;
+  titleSource?: ApiSessionTitleSource;
   createdAt: number;
   updatedAt: number;
   messageCount: number;
@@ -39,6 +50,7 @@ export interface ApiSessionList {
 export interface ApiSessionSnapshot {
   id: string;
   title: string;
+  titleSource?: ApiSessionTitleSource;
   createdAt: number;
   updatedAt: number;
   messages: ApiChatMessage[];
@@ -52,6 +64,8 @@ export interface ApiSessionSnapshot {
 export interface SaveApiSessionOptions {
   sessionId?: string;
   title?: string;
+  /** 不传则沿用已有来源；显式传 'manual' 可钉住标题 */
+  titleSource?: ApiSessionTitleSource;
   createdAt?: number;
   updatedAt?: number;
   usageTotal?: Record<string, any>;
@@ -242,6 +256,7 @@ function normalizeMeta(raw: any): ApiSessionMeta | null {
   return {
     id: raw.id,
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : DEFAULT_TITLE,
+    titleSource: normalizeTitleSource(raw.titleSource),
     createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : Date.now(),
     updatedAt: Number.isFinite(raw.updatedAt) ? Number(raw.updatedAt) : Date.now(),
     messageCount: Number.isFinite(raw.messageCount) ? Math.max(0, Number(raw.messageCount)) : 0,
@@ -281,6 +296,7 @@ function recoverSessionsFromFiles(profileId: string): ApiSessionMeta[] {
     out.push({
       id,
       title: (typeof raw.title === 'string' && raw.title.trim()) ? raw.title.trim().slice(0, 80) : deriveSessionTitle(messages),
+      titleSource: normalizeTitleSource(raw.titleSource),
       createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : (stat ? stat.birthtimeMs : Date.now()),
       updatedAt: Number.isFinite(raw.updatedAt) ? Number(raw.updatedAt) : (stat ? stat.mtimeMs : Date.now()),
       messageCount: visibleMessageCount(messages),
@@ -297,17 +313,19 @@ function createEmptySession(
   title: string,
   projectDir: string | null = null,
   toolMode: ApiToolMode = 'native',
+  titleSource: ApiSessionTitleSource = 'default',
 ): ApiSessionMeta {
   const now = Date.now();
   const dir = normalizeProjectDir(projectDir);
   const mode = normalizeToolMode(toolMode);
   const meta: ApiSessionMeta = {
-    id, title: title || DEFAULT_TITLE, createdAt: now, updatedAt: now, messageCount: 0, projectDir: dir, toolMode: mode,
+    id, title: title || DEFAULT_TITLE, titleSource, createdAt: now, updatedAt: now, messageCount: 0, projectDir: dir, toolMode: mode,
   };
   writeJsonAtomic(sessionFile(profileId, id), {
     version: INDEX_VERSION,
     id,
     title: meta.title,
+    titleSource,
     createdAt: now,
     updatedAt: now,
     messages: [],
@@ -357,6 +375,7 @@ function ensureIndex(profileId: string, createIfMissing = true): ApiSessionIndex
       version: INDEX_VERSION,
       id,
       title,
+      titleSource: 'default',
       createdAt: created,
       updatedAt: now,
       messages,
@@ -367,7 +386,7 @@ function ensureIndex(profileId: string, createIfMissing = true): ApiSessionIndex
     const index: ApiSessionIndex = {
       version: INDEX_VERSION,
       activeSessionId: id,
-      sessions: [{ id, title, createdAt: created, updatedAt: now, messageCount: visibleMessageCount(messages), projectDir: legacyProjectDir, toolMode: 'native' }],
+      sessions: [{ id, title, titleSource: 'default', createdAt: created, updatedAt: now, messageCount: visibleMessageCount(messages), projectDir: legacyProjectDir, toolMode: 'native' }],
     };
     writeIndex(profileId, index);
     return index;
@@ -429,6 +448,7 @@ export function loadApiSessionSnapshot(profileId: string, sessionId?: string): A
   return {
     id,
     title: (typeof raw.title === 'string' && raw.title.trim()) ? raw.title.trim() : meta.title,
+    titleSource: normalizeTitleSource(raw.titleSource || meta.titleSource),
     createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : meta.createdAt,
     updatedAt: Number.isFinite(raw.updatedAt) ? Number(raw.updatedAt) : meta.updatedAt,
     messages: snapshotToMessages(raw),
@@ -478,6 +498,40 @@ export function loadApiSession(profileId: string, sessionId?: string): ApiChatMe
 }
 
 /**
+ * 只更新会话标题与来源，不动消息、目录与 updatedAt。
+ * 标题刷新不应把会话顶到列表最前，也不应在后台标题请求里覆盖当前窗口的目录。
+ */
+export function updateApiSessionTitle(
+  profileId: string,
+  sessionId: string,
+  title: string,
+  source: 'auto' | 'manual',
+): boolean {
+  const clean = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!clean || !sessionId) return false;
+  try {
+    const index = ensureIndex(profileId);
+    const meta = index.sessions.find((s) => s.id === sessionId);
+    if (!meta) return false;
+    meta.title = clean;
+    meta.titleSource = source;
+    const raw = readSnapshotFile(profileId, sessionId);
+    // 快照不存在或已损坏时只更新索引，绝不写一个空 messages 的快照覆盖可恢复历史。
+    if (raw) {
+      raw.title = clean;
+      raw.titleSource = source;
+      writeJsonAtomic(sessionFile(profileId, sessionId), raw);
+    }
+    writeIndex(profileId, index);
+    return true;
+  } catch (err: any) {
+    // 标题只是列表装饰：写盘失败不能打断主对话
+    console.warn('[Cuckoo API] 会话标题保存失败:', (err && err.message) || err);
+    return false;
+  }
+}
+
+/**
  * 原子保存会话快照；只保留最近 MAX_PERSISTED_MESSAGES 条，system 始终保留。
  * @returns 实际写入的 sessionId
  */
@@ -496,6 +550,11 @@ function saveApiSessionInner(
   const createdAt = Number.isFinite(opts.createdAt) ? Number(opts.createdAt) : (existing ? existing.createdAt : now);
   const title = (opts.title && opts.title.trim()) ? opts.title.trim().slice(0, 80)
     : (existing && existing.title && existing.title !== DEFAULT_TITLE ? existing.title : deriveSessionTitle(out));
+  const titleSource = normalizeTitleSource(
+    opts.titleSource !== undefined
+      ? opts.titleSource
+      : (existing ? existing.titleSource : 'default'),
+  );
   const existingProjectDir = existing ? (existing.projectDir || null) : null;
   const projectDir = opts.projectDir !== undefined
     ? normalizeProjectDir(opts.projectDir)
@@ -504,6 +563,7 @@ function saveApiSessionInner(
   const meta: ApiSessionMeta = {
     id: sid,
     title,
+    titleSource,
     createdAt,
     updatedAt: now,
     messageCount: visibleMessageCount(out),
@@ -514,6 +574,7 @@ function saveApiSessionInner(
     version: INDEX_VERSION,
     id: sid,
     title,
+    titleSource,
     createdAt,
     updatedAt: now,
     messages: out,
