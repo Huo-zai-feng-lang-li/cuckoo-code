@@ -1,6 +1,12 @@
 # 最新接续状态 (2026-12-09)
 
-> 当前分支 `feat/146-api-session-title`，版本 `0.10.261`（145/146 已提交，未打 tag）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.261`（145/146 已提交，v0.10.261 已发布）。版本号任意位置禁含数字 4。
+
+## 发布 0.10.261（2026-12-09）
+
+- 发布提交 `ac16f4f`，tag `v0.10.261` 已推送；Quality、Coverage、Build and Release 三个工作流全部成功。
+- 资产已上传：`cuckoo-code-win-v0.10.261.exe`、`cuckoo-remote-android-v0.10.261.apk`、`latest.yml`。
+- Android `versionCode 10261` / `versionName "0.10.261"` 已同步；`package.json`、`package-lock.json`、changelog、tag 均为 0.10.261。
 
 ## 需求 146：API 会话总结标题 + 子代理卡片展开（已提交 7e9815c）
 
