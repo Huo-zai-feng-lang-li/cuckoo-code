@@ -91,7 +91,7 @@ updated: 2026-12-09
 - 状态栏显示 `6.54万 / 97.9万`；网页模式（无 contextLimit）只显示 `6.54万`，不出现 `/ 0`。
 - 输入框工具组末尾出现占用环；生成中随 usage 更新；<60% 蓝、60~85% 橙、≥85% 红并呼吸。
 - 鼠标悬停发送/停止按钮不再弹原生黑框提示。
-- typecheck / test / lint / compile 全绿（实测 183 文件 / 1861 用例、lint 0 error）。
+- typecheck / test / lint / compile 全绿（实测 183 文件 / 1870 用例、lint 0 error）。
 
 ## 风险
 

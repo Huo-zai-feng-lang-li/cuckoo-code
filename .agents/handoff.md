@@ -1,6 +1,20 @@
-# 最新接续状态 (2026-12-07)
+# 最新接续状态 (2026-12-09)
 
-> 当前分支 `master`，版本 `0.10.256`（需求 136），已合并并发布 Release `v0.10.256`。版本号任意位置禁含数字 4。
+> 当前分支 `feat/146-api-session-title`，版本 `0.10.261`（145/146 已提交，未打 tag）。版本号任意位置禁含数字 4。
+
+## 需求 146：API 会话总结标题 + 子代理卡片展开（已提交 7e9815c）
+
+- 目标：① API 会话列表不再显示首条用户原文，首轮完成后由模型生成 ≤12 字总结标题；② `runAgents` 拆出的第 2..N 张子代理卡完成后点击能展开看到自己的结果；③ 同一轮多工具（read + runAgent）结果不再挂错卡。
+- 根因：`deriveSessionTitle()` 只截首条提问；API 模式 `nameConversation` 写的是网页 sessionStore；动态子代理卡只有 Live 预览区、没有 Result；`esc()` 不转义引号，`data-tool-code` 在 JSON 参数第一个 `"` 处截断，`addToolEnd` 的 code 精确匹配全部失效。
+- 改动：`session-store.ts` 增加 `titleSource`（default/auto/manual）与 `updateApiSessionTitle()`；新增 `api-transport/session-title.ts`；`runtime.ts` 在首轮最终回复后异步生成标题（native + cuckoo-js）、`nameConversation` 直写 API 会话；`harness.html` 处理 `api-session-title`、`esc` 转义引号、动态卡补 Result、`runAgents` 聚合结果按 `### 代理名` 回填（首卡只显示自己的 section、只认已知代理名，避免嵌套 `###` 误拆）、历史恢复传 code；`app/subagent.ts` 运行态新增 `result`（≤4000 字）。
+- 审计修复：`updateApiSessionTitle()` 遇到快照缺失/损坏只改索引，绝不写空 messages 快照；cuckoo-js 标题请求带 `cuckoo-js:<sessionId>:title` 专用 conversation id，避免每次请求新建网关会话；done 事件丢失时用最后一次 preview/result 回填动态卡。
+- 验证：`npm run typecheck`、`npm run lint`（0 error / 75 warning）、全量 `vitest` 183 文件 / 1870 用例、`npm run compile`；Electron 探针（可见窗口）确认 read/agent 各拿各自结果、动态卡完成后 `Result` 可见、点击展开 80px、单子代理卡展开 158px。
+
+## 需求 145：API 上下文预算可见性（已提交 6e3e099）
+
+- 预算提示按真实 26 个工具 / 4495 token 计算；cuckoo-js 或关闭「允许工具调用」时按 0 扣除；`512 -> 0.05 万`（两位小数）。
+- 测试 `test/ui/api-budget-visibility.test.js` 与 `buildOpenAiTools()` 实测值比对，避免常量漂移自证；覆盖 12000/3000 的 cuckoo-js 与 native 场景。
+- 状态栏 `/ N` 用后端 `contextLimit`；弹窗与状态栏口径一致。
 
 ## 需求 136：API 窗口并行子代理（0.10.256）
 
@@ -9,7 +23,7 @@
 - 关键改动：`app/subagent.ts` 按 `isApiTransportProvider` 分流到 `runApiAgentJob`（负 windowId 伪 ID + AbortController，复用并发池/进度表/取消）；`write`/`edit`/`deleteFile` 读改写加文件锁 + 作用域断言；`runAgent`/`runAgents` 新增 `files` 参数；`tool-loop.ts` `buildOpenAiTools(exclude)` + `executeApiToolCall` 支持 silent/extraParams/allowedTools；`client.ts` fetch 改 `apiFetch()`（Electron net.fetch，回退 globalThis.fetch）。
 - 生命周期：父会话 stop 先 `cancelSubagentsByParent` 再 `stopApiSession`；关窗取消该窗口全部 API 子代理。
 - 影响面结论：DS 网页窗口零影响（只加分支不改原路径）；封号风险不增加（API 子代理不开网页、并发仍按 profileId 分池 3 路）；写工具加锁对所有模式生效但毫秒级无感。
-- 遗留待定：`runtime.ts:223` `buildOpenAiTools()` 未 exclude `runAgent`/`runAgents`，API 主对话也能主动派子代理（如需收紧再补）。
+- 遗留待定：`runtime.ts` `buildOpenAiTools()` 未 exclude `runAgent`/`runAgents`，API 主对话也能主动派子代理（如需收紧再补）。
 
 ## 核心进展
 
