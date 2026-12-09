@@ -4,6 +4,7 @@
 import { api, ckAlert, ckConfirm, formatTokenCount, formatTokenCountHTML, formatShort } from '../shared.js';
 
 const contextEl = document.getElementById('sb-context');
+const contextCapEl = document.getElementById('sb-context-cap');
 const cumulativeEl = document.getElementById('sb-cumulative');
 const windowEl = document.getElementById('sb-window');
 const todayEl = document.getElementById('sb-today');
@@ -119,6 +120,11 @@ if ((api as any).onTokenUpdated) {
   (api as any).onTokenUpdated((data: any) => {
     if (!data) return;
     if (contextEl) contextEl.textContent = formatTokenCount(data.context);
+    // 对话历史可用上限：只有 API 模式会回传 contextLimit；网页模式无此字段，保持留空。
+    if (contextCapEl) {
+      const limit = Number(data.contextLimit);
+      contextCapEl.textContent = limit > 0 ? '/ ' + formatTokenCount(limit) : '';
+    }
     if (cumulativeEl) cumulativeEl.textContent = formatTokenCount(data.cumulative);
     if (windowEl) windowEl.textContent = formatTokenCount(data.windowCumulative);
     if (todayEl) todayEl.textContent = formatTokenCount(data.todayCumulative);

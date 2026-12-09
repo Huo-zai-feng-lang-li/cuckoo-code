@@ -188,6 +188,7 @@ export async function runCuckooJsTurn(input: {
         total: { ...state.usageTotal },
         estimated: !hasReportedUsage,
         context: contextTokens,
+        contextLimit: budget.inputBudget,
         tps: tps > 0 ? tps : 0,
       });
 

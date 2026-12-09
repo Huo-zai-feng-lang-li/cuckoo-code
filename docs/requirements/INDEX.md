@@ -133,5 +133,6 @@
 | 142 | fix | [API 子代理工具轮数跟随父代理配置](./142-subagent-follow-parent-rounds.md) | done | feat/142-subagent-follow-parent-rounds | 2026-12-08 |
 | 143 | fix | [PowerShell 管道输出 UTF-8 乱码](./143-pwsh-utf8-console.md) | done | fix/143-pwsh-utf8-console | 2026-12-08 |
 | 144 | fix | [全链路文本编码加固](./144-encoding-hardening.md) | done | fix/144-encoding-hardening | 2026-12-08 |
+| 145 | feature | [API 上下文预算可见性（设置弹窗实时提示 + 状态栏容量显示）](./145-api-budget-visibility.md) | done | feat/145-api-budget-hint | 2026-12-09 |
 
-共 128 个需求。
+共 129 个需求。

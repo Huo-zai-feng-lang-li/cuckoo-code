@@ -758,6 +758,32 @@
     .enhance-btn.busy { animation: none; }
   }
   .enhance-btn:disabled { opacity: .4; cursor: default; }
+  /* 上下文占用环：紧凑进度指示，放在工具按钮组末尾。
+     只用 stroke-dasharray 表达占比，不做旋转动画，避免生成中分散注意力。
+     颜色三态由 JS 切 class：正常(--accent) / 偏紧(橙) / 濒临压缩(红)。 */
+  .ctx-ring {
+    flex-shrink: 0; width: 30px; height: 30px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: default;
+  }
+  .ctx-ring svg { width: 22px; height: 22px; transform: rotate(-90deg); }
+  .ctx-ring circle { fill: none; stroke-width: 2.5; }
+  .ctx-ring .ctx-ring-bg { stroke: var(--border-strong); opacity: .5; }
+  .ctx-ring .ctx-ring-fill {
+    stroke: var(--accent); stroke-linecap: round;
+    transition: stroke-dasharray .3s ease, stroke .2s ease;
+  }
+  .ctx-ring.warn .ctx-ring-fill { stroke: var(--orange, #f5a623); }
+  .ctx-ring.danger .ctx-ring-fill { stroke: var(--red, #e5484d); }
+  .ctx-ring.warn svg { animation: ctxRingPulse 2.4s ease-in-out infinite; }
+  .ctx-ring.danger svg { animation: ctxRingPulse 1.2s ease-in-out infinite; }
+  @keyframes ctxRingPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .55; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ctx-ring.warn svg, .ctx-ring.danger svg { animation: none; }
+  }
   .drop-overlay {
     position: absolute; inset: 0; z-index: 50; border: 2px dashed var(--accent);
     border-radius: 12px; background: var(--accent-soft);
@@ -787,6 +813,30 @@
   .enh-field { display: flex; flex-direction: column; gap: 6px; }
   .enh-field > label { font-size: 12px; color: var(--text-2); font-weight: 600; }
   .enh-field .enh-hint { font-size: 10.5px; color: var(--text-dim); font-weight: 400; }
+  /* 上下文预算校验条：承载的是配置校验结果，不是普通说明文字，
+     所以用底色 + 左侧色条 + 数字强调，与上方 label 的灰字 hint 拉开层级。
+     三态只换 class，颜色统一走主题变量（深浅色主题自适应），不硬编码。 */
+  .budget-bar {
+    display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px;
+    margin-top: 2px; padding: 7px 10px;
+    border-radius: 7px;
+    background: var(--accent-soft);
+    font-size: 11px; line-height: 1.5; color: var(--text-2);
+  }
+  .budget-bar .bb-label { color: var(--text-dim); }
+  .budget-bar .bb-num {
+    font-size: 12.5px; font-weight: 700; color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .budget-bar .bb-unit { font-size: 11px; color: var(--text-dim); }
+  .budget-bar .bb-note { color: var(--text-dim); }
+  .budget-bar .bb-tip { flex-basis: 100%; font-size: 10.5px; color: var(--text-dim); }
+  .budget-bar.warn { background: var(--orange-soft, rgba(245, 166, 35, .12)); }
+  .budget-bar.warn .bb-num { color: var(--orange, #f5a623); }
+  .budget-bar.danger { background: color-mix(in srgb, var(--red) 14%, transparent); }
+  .budget-bar.danger .bb-num { color: var(--red); }
+  .budget-bar.danger .bb-tip { color: var(--red); }
+  .budget-bar.warn .bb-tip { color: var(--orange, #f5a623); }
   .enh-input {
     width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px;
     border: 1px solid var(--border); border-radius: 7px;
@@ -1167,6 +1217,9 @@
     font-size: 12.5px; color: var(--text);
   }
   .switch-countdown.cuckoo-hidden { display: none; }
+  /* 通用隐藏：ctx-ring / budget-bar 等也复用 cuckoo-hidden，
+     原先只有 .switch-countdown 定义了 display:none，其余元素会留下空框。 */
+  .cuckoo-hidden { display: none !important; }
   .switch-countdown .sc-text { flex: 1; min-width: 0; }
   .switch-countdown .sc-cancel {
     flex-shrink: 0; padding: 4px 12px; border-radius: 6px; cursor: pointer;
@@ -1405,9 +1458,15 @@
       <div class="composer-tools">
         <button class="attach-btn" id="attach-btn" title="添加附件（图片/文件）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4.5l-5 5a2 2 0 0 0 2.8 2.8l5-5a3.5 3.5 0 0 0-5-5l-4.5 4.5a5 5 0 0 0 7 7l4-4"/></svg></button>
         <button class="enhance-btn" id="enhance-btn" title="增强提示词（Ctrl+E）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l1.6 4.1 4.4 1.6-4.4 1.6L8 12.9l-1.6-4.1L2 7.2l4.4-1.6z"/><path d="M12.5 11l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z"/></svg></button>
+        <span class="ctx-ring cuckoo-hidden" id="ctx-ring" role="img" aria-label="上下文占用">
+          <svg viewBox="0 0 30 30" aria-hidden="true">
+            <circle class="ctx-ring-bg" cx="15" cy="15" r="12"></circle>
+            <circle class="ctx-ring-fill" id="ctx-ring-fill" cx="15" cy="15" r="12"></circle>
+          </svg>
+        </span>
       </div>
       <textarea id="input" data-cuckoo-harness="1" rows="3" placeholder="输入消息…  / 查看技能与工具"></textarea>
-      <button id="send" title="发送"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M8 3l-4 4M8 3l4 4"/></svg></button>
+      <button id="send" aria-label="发送"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M8 3l-4 4M8 3l4 4"/></svg></button>
       <input type="file" id="file-input" multiple style="display:none" />
     </div>
     <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · / 技能工具（↑↓ 选择） · /goal 目标 自动多轮推进<span class="paste-hint"> · 可粘贴/拖拽图片</span></div>
@@ -1507,13 +1566,16 @@
       </div>
       <div class="enh-row">
         <div class="enh-field">
-          <label>上下文窗口 (tokens) <span class="enh-hint">（按厂商实际填写；512K = 524288）</span></label>
+          <label>上下文窗口 (tokens) <span class="enh-hint">（输入+输出总量，按模型实际填）</span></label>
           <input class="enh-input" id="api-context-window" type="number" min="8192" max="2097152" step="1024" value="960000" spellcheck="false" />
         </div>
         <div class="enh-field">
-          <label>最大输出 tokens</label>
+          <label>最大输出 tokens <span class="enh-hint">（从窗口扣除）</span></label>
           <input class="enh-input" id="api-max-output" type="number" min="256" max="64000" step="256" value="64000" spellcheck="false" />
         </div>
+      </div>
+      <div class="enh-field">
+        <div class="budget-bar cuckoo-hidden" id="api-budget-hint" role="status" aria-live="polite"></div>
       </div>
       <div class="enh-row">
         <div class="enh-field">
@@ -4736,11 +4798,12 @@
   function updateSendButton() {
     if (isBusy()) {
       sendBtn.classList.add('stop');
-      sendBtn.title = '中止（停止生成 / 工具执行）';
+      // 纯图标按钮不挂原生 title（hover 弹黑框很吵）；语义交给 aria-label。
+      sendBtn.setAttribute('aria-label', '停止');
       sendBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>';
     } else {
       sendBtn.classList.remove('stop');
-      sendBtn.title = '发送';
+      sendBtn.setAttribute('aria-label', '发送');
       sendBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M8 3l-4 4M8 3l4 4"/></svg>';
     }
   }
@@ -5470,6 +5533,43 @@
 
   if (api.onEvent) {
     var apiUsageEl = document.getElementById('api-usage');
+    var ctxRingEl = document.getElementById('ctx-ring');
+    var ctxRingFill = document.getElementById('ctx-ring-fill');
+    // 环形周长 = 2πr，r=12 → 约 75.4；用 dasharray 表达占比。
+    var CTX_RING_CIRC = 2 * Math.PI * 12;
+    if (ctxRingFill) {
+      ctxRingFill.setAttribute('stroke-dasharray', '0 ' + CTX_RING_CIRC.toFixed(2));
+    }
+    /**
+     * 更新上下文占用环。
+     * context 是上一轮实际消耗（含输出），contextLimit 是可用输入预算；
+     * 两者口径不完全等价，但比值足够表达"离压缩还有多远"，不承诺精确。
+     * 三态按占比而非绝对值：小窗口 2 万可能过半，大窗口 2 万几乎没占。
+     */
+    function renderCtxRing(context, limit) {
+      if (!ctxRingEl || !ctxRingFill) return;
+      var used = Number(context) || 0;
+      var cap = Number(limit) || 0;
+      if (!cap || !used) {
+        // 隐藏时一并清掉三态与进度，避免下次显示前短暂残留上一次的红色/满环。
+        ctxRingEl.classList.add('cuckoo-hidden');
+        ctxRingEl.classList.remove('warn', 'danger');
+        ctxRingFill.setAttribute('stroke-dasharray', '0 ' + CTX_RING_CIRC.toFixed(2));
+        return;
+      }
+      var ratio = Math.max(0, Math.min(1, used / cap));
+      ctxRingEl.classList.remove('cuckoo-hidden', 'warn', 'danger');
+      // 85% 是主进程自动压缩触发线（compaction.ts 的 COMPACTION_THRESHOLD）
+      if (ratio >= 0.85) ctxRingEl.classList.add('danger');
+      else if (ratio >= 0.6) ctxRingEl.classList.add('warn');
+      var len = (CTX_RING_CIRC * ratio).toFixed(2);
+      ctxRingFill.setAttribute('stroke-dasharray', len + ' ' + CTX_RING_CIRC.toFixed(2));
+      ctxRingEl.setAttribute(
+        'aria-label',
+        '上下文占用 ' + Math.round(ratio * 100) + '%（' + used.toLocaleString('zh-CN')
+          + ' / ' + cap.toLocaleString('zh-CN') + ' tok）',
+      );
+    }
     function renderApiUsage(total, estimated) {
       if (!apiUsageEl || !total) return;
       var n = Number(total.total_tokens) || 0;
@@ -5505,10 +5605,12 @@
           var uShow = Number(uReal.total_tokens) > 0 ? uReal : uFallback;
           var uEstimated = !!(payload.estimated || uShow.estimated);
           renderApiUsage(uShow, uEstimated);
+          renderCtxRing(Number(payload.context) || 0, Number(payload.contextLimit) || 0);
           var uTotal = Number(uReal.total_tokens) > 0 ? uReal : uShow;
           if (api.updateTokenUsage) {
             Promise.resolve(api.updateTokenUsage({
               context: Number(payload.context) || 0,
+              contextLimit: Number(payload.contextLimit) || 0,
               cumulative: Number(uTotal.total_tokens) || 0,
               windowCumulative: Number(uTotal.total_tokens) || 0,
             })).catch(function () { /* ignore */ });
@@ -7075,6 +7177,7 @@
     maxToolRounds: document.getElementById('api-max-tool-rounds'),
     contextWindow: document.getElementById('api-context-window'),
     maxOutput: document.getElementById('api-max-output'),
+    budgetHint: document.getElementById('api-budget-hint'),
     reasoning: document.getElementById('api-reasoning-effort'),
     usage: document.getElementById('api-usage-reporting'),
     systemPrompt: document.getElementById('api-system-prompt'),
@@ -7289,7 +7392,67 @@
     if (apiTransportEls.usage) apiTransportEls.usage.value = t.usageReporting || 'auto';
     if (apiTransportEls.systemPrompt) apiTransportEls.systemPrompt.value = t.systemPrompt || '';
     applyApiVision(t.vision === true);
+    updateApiBudgetHint();
   }
+  /**
+   * 工具清单占用的 token 估算。
+   * 当前 26 个工具、buildOpenAiTools() + estimateJsonTokens() 实测 4495。
+   * 工具增删需同步调整；test/ui/api-budget-visibility.test.js 会与后端实测值比对。
+   */
+  var API_TOOLS_TOKENS = 4495;
+  /** 与主进程 resolveContextBudget 一致的固定安全余量 */
+  var API_SAFETY_TOKENS = 1024;
+  /** 以「万」显示预算，保留两位小数（512 -> 0.05 万），避免小预算被四舍五入成 0.1 万。 */
+  function formatBudgetWan(n) {
+    var v = Number(n) / 10000;
+    if (!isFinite(v) || v <= 0) return '0 万';
+    return parseFloat((v >= 10 ? v.toFixed(1) : v.toFixed(2))) + ' 万';
+  }
+  /**
+   * 实时显示「对话历史可用多少 token」。
+   * 上下文窗口是输入+输出共用总量，最大输出会先被扣除，用户填 7 万窗口 + 6.4 万输出时
+   * 历史只剩几百 token，必须在界面直接可见，否则会以为是“窗口 7 万就裁 6 万对话”。
+   */
+  function updateApiBudgetHint() {
+    var hint = apiTransportEls.budgetHint;
+    if (!hint) return;
+    var win = Number(apiTransportEls.contextWindow && apiTransportEls.contextWindow.value) || 0;
+    var out = Number(apiTransportEls.maxOutput && apiTransportEls.maxOutput.value) || 0;
+    if (!win) {
+      // className 整体重写会丢掉 cuckoo-hidden，后续有值时必须显式移除，否则永远隐藏。
+      hint.className = 'budget-bar cuckoo-hidden';
+      hint.textContent = '';
+      return;
+    }
+    // 与 context.ts:93-96 同口径：输出预留不能超过窗口，输入至少留 512。
+    // cuckoo-js 不发 tools；native 关闭「允许工具调用」时后端 tools=[]，两种情况都不能扣工具 token。
+    var toolMode = apiTransportEls.toolMode ? apiTransportEls.toolMode.value : 'native';
+    var toolsOn = toolMode === 'native' && (!apiTransportEls.toolsEnabled || apiTransportEls.toolsEnabled.checked);
+    var toolTokens = toolsOn ? API_TOOLS_TOKENS : 0;
+    var affordableOut = Math.max(256, win - toolTokens - API_SAFETY_TOKENS - 512);
+    var outReserve = Math.min(out, affordableOut);
+    var inputBudget = Math.max(512, win - outReserve - toolTokens - API_SAFETY_TOKENS);
+    var compactAt = Math.round(inputBudget * 0.85);
+    // 三态按「预算占窗口比例」判定，不用绝对 token：同样 2 万在 7 万窗口是 28%（正常），
+    // 在 100 万窗口只剩 2%（等于没空间）。512 是 context.ts 的兜底值，出现即配置塌了。
+    var fallback = inputBudget <= 512;
+    var ratio = win > 0 ? inputBudget / win : 1;
+    var level = fallback || ratio < 0.1 ? 'danger' : ratio < 0.25 ? 'warn' : 'ok';
+    var tip = fallback ? '最大输出过大，几乎没给历史留空间'
+      : level === 'warn' ? '预算偏紧，可适当调低最大输出' : '';
+    hint.className = 'budget-bar' + (level === 'ok' ? '' : ' ' + level);
+    // 数字用 <span> 单独强调；内容全是本地计算出的数值，不含用户输入，无注入面。
+    hint.innerHTML = '<span class="bb-label">对话历史可用</span>'
+      + '<span class="bb-num">' + formatBudgetWan(inputBudget) + '</span>'
+      + '<span class="bb-unit">token</span>'
+      + '<span class="bb-note">约 ' + formatBudgetWan(compactAt) + ' 触发压缩</span>'
+      + (tip ? '<span class="bb-tip">' + tip + '</span>' : '');
+  }
+  if (apiTransportEls.contextWindow) apiTransportEls.contextWindow.addEventListener('input', updateApiBudgetHint);
+  if (apiTransportEls.maxOutput) apiTransportEls.maxOutput.addEventListener('input', updateApiBudgetHint);
+  if (apiTransportEls.toolMode) apiTransportEls.toolMode.addEventListener('change', updateApiBudgetHint);
+  if (apiTransportEls.toolsEnabled) apiTransportEls.toolsEnabled.addEventListener('change', updateApiBudgetHint);
+
   function loadApiTransportForm() {
     if (api.getApiSettings) {
       return Promise.resolve(api.getApiSettings()).then(function (r) {

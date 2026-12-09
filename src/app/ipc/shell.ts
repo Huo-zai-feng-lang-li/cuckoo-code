@@ -105,11 +105,11 @@ function pushProjectDir(view: any, dir: string | null): void {
 }
 
 /** 把 token 数据推送给壳页面的状态条 */
-function pushTokenUsage(view: any, context: number, cumulative: number, windowCumulative = 0, todayCumulative = 0, daily: any = null): void {
+function pushTokenUsage(view: any, context: number, cumulative: number, windowCumulative = 0, todayCumulative = 0, daily: any = null, contextLimit = 0): void {
   const ctx = view ? windowState.getContextByWebContents(view.webContents) : null;
   if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
   ctx.win.webContents.send('shell-token-updated', {
-    context, cumulative, windowCumulative, todayCumulative, daily,
+    context, contextLimit, cumulative, windowCumulative, todayCumulative, daily,
     todayTotal: getTodayTotal(),
     dailyTotal: getRecentDailyTotal(10),
     windows: getWindowUsageList(),
@@ -145,7 +145,7 @@ function registerShellIpc(): void {
   // 启动时清理子代理遗留的 token 统计键（历史 bug：子代理上报污染系统总累计）
   try { cleanupSubagentKeys(); } catch (_) { /* ignore */ }
   // AI 页面报告 token（上下文 + 对话累计 + 窗口累计 + 今日累计）→ 转发给壳页面状态条
-  ipcMain.handle('update-token-usage', async (event: any, { context, cumulative, windowCumulative, todayCumulative, daily }: any) => {
+  ipcMain.handle('update-token-usage', async (event: any, { context, cumulative, windowCumulative, todayCumulative, daily, contextLimit }: any) => {
     const view = viewOf(event);
     if (view && typeof context === 'number') {
       pushTokenUsage(
@@ -154,7 +154,8 @@ function registerShellIpc(): void {
         typeof cumulative === 'number' ? cumulative : 0,
         typeof windowCumulative === 'number' ? windowCumulative : 0,
         typeof todayCumulative === 'number' ? todayCumulative : 0,
-        Array.isArray(daily) ? daily : null
+        Array.isArray(daily) ? daily : null,
+        typeof contextLimit === 'number' ? contextLimit : 0
       );
     }
     // 更新系统总累计 + 窗口今日用量，并广播给所有窗口

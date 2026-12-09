@@ -958,6 +958,7 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         usage: result.usage || {},
         total: { ...st.usageTotal },
         context: contextTokens,
+        contextLimit: budget.inputBudget,
         tps: tps > 0 ? tps : 0,
       });
 

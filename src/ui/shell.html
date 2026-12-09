@@ -3302,9 +3302,10 @@ paths:            # 可选；省略 = 始终生效
         <span class="sb-label">窗口:</span>
         <span class="sb-value" id="sb-window-name-text">--</span>
       </div>
-      <div class="sb-item" title="对话上下文：本会话当前占用的 token 总量">
+      <div class="sb-item" title="对话上下文：上一轮请求实际消耗（输入+输出）；/ 后为对话历史可用上限">
         <span class="sb-label">对话上下文:</span>
         <span class="sb-value" id="sb-context">0</span>
+        <span class="sb-label" id="sb-context-cap"></span>
       </div>
       <div class="sb-item" id="sb-tps-item" title="模型输出速度：tokens/秒（生成中实时更新，结束后保留最终值）">
         <span class="sb-label">输出速度:</span>
@@ -8440,6 +8441,7 @@ paths:            # 可选；省略 = 始终生效
   // src/ui/shell/scripts/pages/token.ts
   init_shared();
   var contextEl = document.getElementById("sb-context");
+  var contextCapEl = document.getElementById("sb-context-cap");
   var cumulativeEl = document.getElementById("sb-cumulative");
   var windowEl = document.getElementById("sb-window");
   var todayEl = document.getElementById("sb-today");
@@ -8523,6 +8525,10 @@ paths:            # 可选；省略 = 始终生效
     api.onTokenUpdated((data) => {
       if (!data) return;
       if (contextEl) contextEl.textContent = formatTokenCount(data.context);
+      if (contextCapEl) {
+        const limit = Number(data.contextLimit);
+        contextCapEl.textContent = limit > 0 ? "/ " + formatTokenCount(limit) : "";
+      }
       if (cumulativeEl) cumulativeEl.textContent = formatTokenCount(data.cumulative);
       if (windowEl) windowEl.textContent = formatTokenCount(data.windowCumulative);
       if (todayEl) todayEl.textContent = formatTokenCount(data.todayCumulative);
