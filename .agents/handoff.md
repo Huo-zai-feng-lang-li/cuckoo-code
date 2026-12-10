@@ -1,6 +1,15 @@
-# 最新接续状态 (2026-12-09)
+# 最新接续状态 (2026-12-10)
 
-> 当前分支 `master`，版本 `0.10.261`（145/146 已提交，v0.10.261 已发布）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.262`（v0.10.262 已发布）。版本号任意位置禁含数字 4。
+
+## 发布 0.10.262（2026-12-10）
+
+- 改动：上下文占用环视觉（`src/ui/harness.html` `.ctx-ring`）—— 线宽 `2.5`/22px → `3.5`/24px（屏显约 1.83px → 2.80px），底轨由 `--border-strong` × `opacity .5`（深色主题实际约 8.5%，JS 计算 opacity=1，肉眼近乎不可见）改为 `color-mix(--text-dim 34%)` 实心描边，前景弧与 warn/danger 三态各加同色 `drop-shadow` 辉光，`filter` 纳入过渡。
+- 提交：`788d4d3`（style(ui)）+ `d2c2db0`（chore(release) v0.10.262）；tag `v0.10.262` 已推送。
+- CI：Quality `48456127021`、Coverage `48456127026`、Build and Release `48456144587` 全部成功；资产 `cuckoo-code-win-v0.10.262.exe`(217.9MB)、`cuckoo-remote-android-v0.10.262.apk`(29.9MB)、`latest.yml` 已上传。
+- 三处版本一致：`package.json` / `package-lock.json` / `android/app/build.gradle`（versionCode `10262` / versionName `0.10.262`），changelog 同步。
+- 真机验证：`src/ui/harness.html` 注入实测 `stroke-width` 3.5px、svg 24px、屏显 2.80px、底轨 `opacity=1`；深色三态色 `rgb(123,143,255)` / `rgb(245,166,35)` / `rgb(255,99,105)`；环外框仍 30×30，与前一按钮间距 12px 不挤压布局。
+- 验证：`npm run typecheck`、`npm test`（183 文件 / 1870 用例）、`npm run lint`（0 error / 75 既有 warning）、`npm run compile` 全绿；构建产生的 `api.d.ts` / `shell.html` / `docs/requirements/INDEX.md` 纯换行符差异已 checkout 还原，未混入提交。
 
 ## 发布 0.10.261（2026-12-09）
 
