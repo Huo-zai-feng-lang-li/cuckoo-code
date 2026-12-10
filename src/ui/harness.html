@@ -766,15 +766,25 @@
     display: flex; align-items: center; justify-content: center;
     cursor: default;
   }
-  .ctx-ring svg { width: 22px; height: 22px; transform: rotate(-90deg); }
-  .ctx-ring circle { fill: none; stroke-width: 2.5; }
-  .ctx-ring .ctx-ring-bg { stroke: var(--border-strong); opacity: .5; }
+  /* 底轨用 text-dim 混合而不是 border-strong × opacity：后者深色主题下实际透明度只剩
+     约 8%，肉眼几乎看不见，环会像"凭空出现一段弧"。
+     线宽 3.5 + viewBox 30 缩到 24px，实际屏显约 2.8px（原 2.5/22px ≈ 1.8px）。 */
+  .ctx-ring svg { width: 24px; height: 24px; transform: rotate(-90deg); }
+  .ctx-ring circle { fill: none; stroke-width: 3.5; }
+  .ctx-ring .ctx-ring-bg { stroke: color-mix(in srgb, var(--text-dim) 34%, transparent); }
   .ctx-ring .ctx-ring-fill {
     stroke: var(--accent); stroke-linecap: round;
-    transition: stroke-dasharray .3s ease, stroke .2s ease;
+    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent));
+    transition: stroke-dasharray .3s ease, stroke .2s ease, filter .2s ease;
   }
-  .ctx-ring.warn .ctx-ring-fill { stroke: var(--orange, #f5a623); }
-  .ctx-ring.danger .ctx-ring-fill { stroke: var(--red, #e5484d); }
+  .ctx-ring.warn .ctx-ring-fill {
+    stroke: var(--orange, #f5a623);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--orange, #f5a623) 60%, transparent));
+  }
+  .ctx-ring.danger .ctx-ring-fill {
+    stroke: var(--red, #e5484d);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--red, #e5484d) 65%, transparent));
+  }
   .ctx-ring.warn svg { animation: ctxRingPulse 2.4s ease-in-out infinite; }
   .ctx-ring.danger svg { animation: ctxRingPulse 1.2s ease-in-out infinite; }
   @keyframes ctxRingPulse {
