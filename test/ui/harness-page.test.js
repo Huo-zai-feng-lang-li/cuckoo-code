@@ -390,6 +390,37 @@ test('对话导航与全局 Tooltip：告别系统原生 title，统一自定义
   assert.ok(/\.ck-tooltip\s*\{/.test(html), '应包含 .ck-tooltip 样式');
   assert.ok(script.includes('initHarnessTooltip'), '内联脚本应初始化 Tooltip 引擎');
   assert.ok(script.includes("removeAttribute('title')"), 'Tooltip 引擎应自动拦截并清除原生 title');
+
+  // 3. 输入区工具按钮（附件/增强/上下文环）的 tip 不应被滚动打断
+  assert.ok(
+    script.includes("activeTarget.closest('.composer-tools')"),
+    '输入区工具按钮的 tooltip 应在 scroll 时保持显示，避免自动生成中自动消失',
+  );
+
+  // 4. 上下文占用指示器应有 hover 提示，且与 aria-label 同源动态更新
+  assert.ok(html.includes('id="ctx-ring"') && html.includes('data-tooltip="上下文占用（点击切换视图）"'),
+    'ctx-ring 应带 data-tooltip 以显示 hover 提示');
+  assert.ok(script.includes("ctxRingEl.setAttribute('data-tooltip', ctxLabel())"),
+    'ctx-ring 的 hover 提示应随占用比例动态更新');
+});
+
+test('上下文占用指示器：默认电池、点击切环内数字、模式持久化', () => {
+  // 1. DOM 含电池填充、环、数字三种视图元素，且指示器可聚焦交互
+  assert.ok(html.includes('id="ctx-battery-fill"'), '应有电池填充元素');
+  assert.ok(html.includes('id="ctx-ring-fill"'), '应有环形弧元素');
+  assert.ok(html.includes('id="ctx-ring-num"'), '应有环内数字元素');
+  assert.ok(/id="ctx-ring"[^>]*role="button"[^>]*tabindex="0"/.test(html), '指示器应可聚焦、可交互');
+
+  // 2. 模式切换 + localStorage 持久化（默认电池，仅 'ring' 生效）
+  assert.ok(script.includes("var ctxMode = 'battery'"), '默认应为电池视图');
+  assert.ok(script.includes("localStorage.getItem(CTX_MODE_KEY) === 'ring'"), '应从 localStorage 恢复 ring 模式');
+  assert.ok(script.includes("localStorage.setItem(CTX_MODE_KEY, ctxMode)"), '切换后应持久化模式');
+  assert.ok(script.includes("ctxRingEl.addEventListener('click', toggleCtxMode)"), '点击应切换视图');
+
+  // 3. 三态用统一 --ctx-c 变量，电池与环/数字共用配色
+  assert.ok(/\.ctx-ring\.warn\s*\{\s*--ctx-c:/.test(html), '偏紧态应设 --ctx-c');
+  assert.ok(/\.ctx-ring\.danger\s*\{\s*--ctx-c:/.test(html), '濒临压缩态应设 --ctx-c');
+  assert.ok(script.includes("ctxBatteryFill.style.width = (ratio * 19).toFixed(2) + 'px'"), '电池填充应随占比变化');
 });
 
 test('消息气泡：纯图标悬浮操作条（编辑/复制/删除），用户消息操作栏置于气泡左侧不遮挡文本', () => {

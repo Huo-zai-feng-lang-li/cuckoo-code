@@ -1,6 +1,15 @@
 # 最新接续状态 (2026-12-10)
 
-> 当前分支 `master`，版本 `0.10.262`（v0.10.262 已发布）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.263`（v0.10.263 发版中/已推送）。版本号任意位置禁含数字 4。
+
+## 发布 0.10.263（2026-12-10）
+
+- 改动：输入框上下文占用指示器从纯环改为「默认电池 + 点击切环内数字」，模式存 localStorage 键 `cuckoo-ctx-indicator-mode`；三态（正常蓝/偏紧橙/濒临压缩红）用统一 `--ctx-c` 变量，电池与环共用配色。
+- 根因（tooltip 自动消失）：全局 tooltip 引擎的 `scroll` 捕获监听会隐藏所有 tooltip，仅 `.conv-nav` 有例外；输入区附件/增强按钮在生成中被 `scrollBottom` 触发的 scroll 打断。修复：例外扩展到 `.composer-tools`（附件/增强/上下文环所在容器，固定布局滚动不影响位置）。CDP 复现：修复前 hover 后 scroll → show=false，修复后 show=true。
+- 文件：`src/ui/harness.html`（CSS 双视图 + DOM 电池/数字元素 + renderCtxRing 同步 + 点击/键盘切换 + 模式持久化）、`test/ui/harness-page.test.js`（+2 断言组：scroll 例外 + 双视图/持久化）。
+- 验证：`npm run typecheck`、`npx vitest run`（183 文件 / 1871 用例）、`npm run lint`（0 error / 75 既有 warning）、`npm run compile` 全绿；vm 直执行 ctx 代码块验证：默认电池、点击→ctx-mode-ring+localStorage=ring、再点→切回 battery、renderCtxRing(6800,10000)→warn 态/电池 12.92px/数字 68/aria+tooltip 文案一致。
+- 版本号三处一致：`package.json` / `package-lock.json` / `android/app/build.gradle`（versionCode `10263` / versionName `0.10.263`），changelog 同步。
+- 探针说明：裸 Electron file:// 加载 harness 缺 vendor 依赖（katex/marked 等），主 script 跑不完，真机探针不可靠；改用 vm 直执行改动代码块验证行为，证据可靠。临时探针已清理。
 
 ## 发布 0.10.262（2026-12-10）
 

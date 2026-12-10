@@ -758,41 +758,67 @@
     .enhance-btn.busy { animation: none; }
   }
   .enhance-btn:disabled { opacity: .4; cursor: default; }
-  /* 上下文占用环：紧凑进度指示，放在工具按钮组末尾。
-     只用 stroke-dasharray 表达占比，不做旋转动画，避免生成中分散注意力。
-     颜色三态由 JS 切 class：正常(--accent) / 偏紧(橙) / 濒临压缩(红)。 */
+  /* 上下文占用指示器：默认电池（一眼看余量），点击切环内数字（看精确值）。
+     两种视图共用三态配色：正常(--accent) / 偏紧(--orange) / 濒临压缩(--red)，
+     由 JS 切 class；模式存 localStorage，重开保持。放在工具按钮组末尾。 */
   .ctx-ring {
     flex-shrink: 0; width: 30px; height: 30px;
     display: flex; align-items: center; justify-content: center;
-    cursor: default;
+    position: relative; border-radius: 6px;
+    cursor: pointer;
   }
-  /* 底轨用 text-dim 混合而不是 border-strong × opacity：后者深色主题下实际透明度只剩
-     约 8%，肉眼几乎看不见，环会像"凭空出现一段弧"。
-     线宽 3.5 + viewBox 30 缩到 24px，实际屏显约 2.8px（原 2.5/22px ≈ 1.8px）。 */
-  .ctx-ring svg { width: 24px; height: 24px; transform: rotate(-90deg); }
+  .ctx-ring:hover { background: var(--surface-hover); }
+  /* 三态统一色变量：电池与环/数字共用，避免两处各写一遍颜色 */
+  .ctx-ring { --ctx-c: var(--accent); }
+  .ctx-ring.warn { --ctx-c: var(--orange, #f5a623); }
+  .ctx-ring.danger { --ctx-c: var(--red, #e5484d); }
+
+  /* —— 电池视图（默认）—— */
+  .ctx-battery {
+    width: 26px; height: 13px;
+    border: 1.8px solid var(--ctx-c); border-radius: 3px;
+    position: relative; transition: opacity .18s, border-color .2s;
+  }
+  .ctx-battery::after {
+    content: ''; position: absolute; right: -4px; top: 3px;
+    width: 2.5px; height: 4px; background: var(--ctx-c);
+    border-radius: 0 2px 2px 0;
+  }
+  .ctx-battery-fill {
+    position: absolute; left: 1.6px; top: 1.6px; bottom: 1.6px;
+    background: var(--ctx-c); border-radius: 1px;
+    box-shadow: 0 0 5px color-mix(in srgb, var(--ctx-c) 55%, transparent);
+    transition: width .3s ease, background .2s ease;
+  }
+
+  /* —— 环视图（点击切换）—— */
+  .ctx-ring svg {
+    width: 28px; height: 28px; transform: rotate(-90deg);
+    position: absolute; opacity: 0; transition: opacity .18s;
+  }
   .ctx-ring circle { fill: none; stroke-width: 3.5; }
   .ctx-ring .ctx-ring-bg { stroke: color-mix(in srgb, var(--text-dim) 34%, transparent); }
   .ctx-ring .ctx-ring-fill {
-    stroke: var(--accent); stroke-linecap: round;
-    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent));
+    stroke: var(--ctx-c); stroke-linecap: round;
+    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--ctx-c) 55%, transparent));
     transition: stroke-dasharray .3s ease, stroke .2s ease, filter .2s ease;
   }
-  .ctx-ring.warn .ctx-ring-fill {
-    stroke: var(--orange, #f5a623);
-    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--orange, #f5a623) 60%, transparent));
+  .ctx-ring-num {
+    position: absolute; font-size: 9.5px; font-weight: 700;
+    color: var(--ctx-c); font-variant-numeric: tabular-nums;
+    letter-spacing: -.3px; opacity: 0; transition: opacity .18s;
   }
-  .ctx-ring.danger .ctx-ring-fill {
-    stroke: var(--red, #e5484d);
-    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--red, #e5484d) 65%, transparent));
-  }
-  .ctx-ring.warn svg { animation: ctxRingPulse 2.4s ease-in-out infinite; }
-  .ctx-ring.danger svg { animation: ctxRingPulse 1.2s ease-in-out infinite; }
+  /* 模式切换：ctx-mode-ring 时显环+数字、隐电池；默认（电池）相反 */
+  .ctx-ring.ctx-mode-ring .ctx-battery { opacity: 0; }
+  .ctx-ring.ctx-mode-ring svg, .ctx-ring.ctx-mode-ring .ctx-ring-num { opacity: 1; }
+  .ctx-ring.warn.ctx-mode-ring svg { animation: ctxRingPulse 2.4s ease-in-out infinite; }
+  .ctx-ring.danger.ctx-mode-ring svg { animation: ctxRingPulse 1.2s ease-in-out infinite; }
   @keyframes ctxRingPulse {
     0%, 100% { opacity: 1; }
     50% { opacity: .55; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .ctx-ring.warn svg, .ctx-ring.danger svg { animation: none; }
+    .ctx-ring.warn.ctx-mode-ring svg, .ctx-ring.danger.ctx-mode-ring svg { animation: none; }
   }
   .drop-overlay {
     position: absolute; inset: 0; z-index: 50; border: 2px dashed var(--accent);
@@ -1468,11 +1494,13 @@
       <div class="composer-tools">
         <button class="attach-btn" id="attach-btn" title="添加附件（图片/文件）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4.5l-5 5a2 2 0 0 0 2.8 2.8l5-5a3.5 3.5 0 0 0-5-5l-4.5 4.5a5 5 0 0 0 7 7l4-4"/></svg></button>
         <button class="enhance-btn" id="enhance-btn" title="增强提示词（Ctrl+E）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5l1.6 4.1 4.4 1.6-4.4 1.6L8 12.9l-1.6-4.1L2 7.2l4.4-1.6z"/><path d="M12.5 11l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z"/></svg></button>
-        <span class="ctx-ring cuckoo-hidden" id="ctx-ring" role="img" aria-label="上下文占用">
+        <span class="ctx-ring cuckoo-hidden" id="ctx-ring" role="button" tabindex="0" aria-label="上下文占用" data-tooltip="上下文占用（点击切换视图）">
+          <span class="ctx-battery" id="ctx-battery"><span class="ctx-battery-fill" id="ctx-battery-fill"></span></span>
           <svg viewBox="0 0 30 30" aria-hidden="true">
             <circle class="ctx-ring-bg" cx="15" cy="15" r="12"></circle>
             <circle class="ctx-ring-fill" id="ctx-ring-fill" cx="15" cy="15" r="12"></circle>
           </svg>
+          <span class="ctx-ring-num" id="ctx-ring-num" aria-hidden="true"></span>
         </span>
       </div>
       <textarea id="input" data-cuckoo-harness="1" rows="3" placeholder="输入消息…  / 查看技能与工具"></textarea>
@@ -5704,13 +5732,39 @@
     var apiUsageEl = document.getElementById('api-usage');
     var ctxRingEl = document.getElementById('ctx-ring');
     var ctxRingFill = document.getElementById('ctx-ring-fill');
+    var ctxBatteryFill = document.getElementById('ctx-battery-fill');
+    var ctxRingNum = document.getElementById('ctx-ring-num');
     // 环形周长 = 2πr，r=12 → 约 75.4；用 dasharray 表达占比。
     var CTX_RING_CIRC = 2 * Math.PI * 12;
+    var CTX_MODE_KEY = 'cuckoo-ctx-indicator-mode';
+    // 当前占用描述（hover 提示与 aria 同源），隐藏态退回默认文案。
+    var ctxLabelText = '上下文占用（点击切换视图）';
+    function ctxLabel() { return ctxLabelText; }
     if (ctxRingFill) {
       ctxRingFill.setAttribute('stroke-dasharray', '0 ' + CTX_RING_CIRC.toFixed(2));
     }
+    // 默认电池；读持久化模式（仅认可 'ring' / 'battery'）。
+    var ctxMode = 'battery';
+    try { if (localStorage.getItem(CTX_MODE_KEY) === 'ring') ctxMode = 'ring'; } catch (e) { /* ignore */ }
+    function applyCtxMode() {
+      if (!ctxRingEl) return;
+      ctxRingEl.classList.toggle('ctx-mode-ring', ctxMode === 'ring');
+      ctxRingEl.setAttribute('aria-label', ctxLabel());
+    }
+    function toggleCtxMode() {
+      ctxMode = ctxMode === 'battery' ? 'ring' : 'battery';
+      try { localStorage.setItem(CTX_MODE_KEY, ctxMode); } catch (e) { /* ignore */ }
+      applyCtxMode();
+    }
+    if (ctxRingEl) {
+      ctxRingEl.addEventListener('click', toggleCtxMode);
+      ctxRingEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCtxMode(); }
+      });
+      applyCtxMode();
+    }
     /**
-     * 更新上下文占用环。
+     * 更新上下文占用指示器（电池 ⇄ 环内数字）。
      * context 是上一轮实际消耗（含输出），contextLimit 是可用输入预算；
      * 两者口径不完全等价，但比值足够表达"离压缩还有多远"，不承诺精确。
      * 三态按占比而非绝对值：小窗口 2 万可能过半，大窗口 2 万几乎没占。
@@ -5724,6 +5778,11 @@
         ctxRingEl.classList.add('cuckoo-hidden');
         ctxRingEl.classList.remove('warn', 'danger');
         ctxRingFill.setAttribute('stroke-dasharray', '0 ' + CTX_RING_CIRC.toFixed(2));
+        if (ctxBatteryFill) ctxBatteryFill.style.width = '0px';
+        if (ctxRingNum) ctxRingNum.textContent = '';
+        ctxLabelText = '上下文占用（点击切换视图）';
+        ctxRingEl.setAttribute('aria-label', ctxLabel());
+        ctxRingEl.setAttribute('data-tooltip', ctxLabel());
         return;
       }
       var ratio = Math.max(0, Math.min(1, used / cap));
@@ -5733,11 +5792,15 @@
       else if (ratio >= 0.6) ctxRingEl.classList.add('warn');
       var len = (CTX_RING_CIRC * ratio).toFixed(2);
       ctxRingFill.setAttribute('stroke-dasharray', len + ' ' + CTX_RING_CIRC.toFixed(2));
-      ctxRingEl.setAttribute(
-        'aria-label',
-        '上下文占用 ' + Math.round(ratio * 100) + '%（' + used.toLocaleString('zh-CN')
-          + ' / ' + cap.toLocaleString('zh-CN') + ' tok）',
-      );
+      // 电池内部宽 = 26 - 2*1.8(border) - 2*1.6(inset) ≈ 19px，按比例填充。
+      if (ctxBatteryFill) ctxBatteryFill.style.width = (ratio * 19).toFixed(2) + 'px';
+      var pct = Math.round(ratio * 100);
+      if (ctxRingNum) ctxRingNum.textContent = String(pct);
+      ctxLabelText = '上下文占用 ' + pct + '%（' + used.toLocaleString('zh-CN')
+        + ' / ' + cap.toLocaleString('zh-CN') + ' tok）';
+      // data-tooltip 显式声明总展示，且与 aria-label 同源：hover 提示与无障碍描述口径一致。
+      ctxRingEl.setAttribute('aria-label', ctxLabel());
+      ctxRingEl.setAttribute('data-tooltip', ctxLabel());
     }
     function renderApiUsage(total, estimated) {
       if (!apiUsageEl || !total) return;
@@ -8376,16 +8439,18 @@
       document.addEventListener('pointerover', handlePointerOver, true);
       document.addEventListener('pointerout', handlePointerOut, true);
       document.addEventListener('pointerdown', hideTooltip, true);
-      // 滚动时隐藏 tooltip（避免错位）；但右侧对话导航是 fixed 定位，滚动不影响它，
-      // 且生成中 scrollBottom 会频繁触发 scroll——若一并隐藏，导航 tooltip 一显示就被打断。
+      // 滚动时隐藏 tooltip（避免错位）；但右侧对话导航与输入区工具按钮均为 fixed/固定布局，
+      // 滚动不影响其位置；且生成中 scrollBottom 会频繁触发 scroll——若一并隐藏，这些 tooltip
+      // 一显示就被打断（附件/增强按钮 tip 自动消失的根因）。
       window.addEventListener('scroll', function (e) {
         // 导航自身内部滚动（.conv-nav 是独立滚动容器）→ 必须隐藏，否则 tooltip 错位。
         // 注意：scroll 不冒泡，但 capture 阶段可捕获任意滚动容器的 scroll，target 即滚动元素。
         var t = e && e.target;
         if (t && t.closest && t.closest('.conv-nav')) { hideTooltip(); return; }
-        // 正文滚动而 tooltip 挂在导航上时保持显示：生成中 scrollBottom 会频繁触发 scroll，
-        // 否则导航 tooltip 一显示就被打断。
-        if (activeTarget && activeTarget.closest && activeTarget.closest('.conv-nav')) return;
+        // 正文滚动而 tooltip 挂在导航或输入区工具按钮（附件/增强/上下文环）上时保持显示。
+        if (activeTarget && activeTarget.closest && (
+          activeTarget.closest('.conv-nav') || activeTarget.closest('.composer-tools')
+        )) return;
         hideTooltip();
       }, true);
       window.addEventListener('blur', hideTooltip);
