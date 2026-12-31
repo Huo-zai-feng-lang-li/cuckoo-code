@@ -1,6 +1,23 @@
 # 最新接续状态 (2026-12-10)
 
-> 当前分支 `master`，版本 `0.10.263`（v0.10.263 发版中/已推送）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.265`（本地已提交+打 tag，**推送因代理离线未完成**）。版本号任意位置禁含数字 4。
+
+## 发布 0.10.265（2026-12-10）— 等待推送
+
+- 改动：API 会话模型总结标题改为两段式触发 —— **early**（首个有正文的 assistant 文本出现即生成，长任务不必等工具轮跑完）+ **final**（整轮收尾兜底，early 已成功则不再请求）。
+- 实现：`SessionState` 删除 `titlePending: boolean`，改为 `titleStage: 'none'|'early'|'final'` + `titleSeq: number`（递增序号，乱序返回只认最新）；`maybeAutoSessionTitle(ctx, st, config, stage, conversationId?)`。
+- 失败/空标题必须回退 stage：final 失败或空标题时 `titleStage='early'`，否则被 final 闸门永久锁死（原 `titlePending` 复位后还能重试）。early 失败时 stage='early'，final 天然可重试。
+- cuckoo-js 侧：`CuckooTurnHooks` 新增可选 `earlyTitle?: (state) => void`；runtime 注入并带 `cuckoo-js:<sessionId>:title` conversationId；中间轮 `if (visible)` 调 `hooks.earlyTitle`。
+- `getState()` 从快照恢复：`titleSource` 是 auto/manual → `titleStage='final'`（重启不再重复请求）。
+- `resetApiSession()`：`titleStage='none'; titleSeq++`。
+- 文件：`src/api-transport/runtime.ts`、`src/api-transport/cuckoo-js-loop.ts`、`test/api-transport/runtime.test.js`（+5 用例：早触发 / 已 auto 不重复 / early 失败重试 / final 失败重试 / 乱序防护）、`docs/requirements/147-api-title-earlier.md`、`docs/requirements/INDEX.md`。
+- 验证：`npm run typecheck`、`npx vitest run`（183 文件 / **1876** 用例）、`npm run lint`（0 error / 75 既有 warning）、`npm run compile` 全绿；生成物 `api.d.ts` / `shell.html` 仅换行符差异已 checkout 还原。变异验证：早触发去掉→早触发用例失败；getState stage 改 'none'→不重复用例失败；final 失败回退删掉→final 重试用例失败。均证明用例有效。
+- 提交：`91b2074 feat(api): 会话标题提前到首个 assistant 文本生成`、`668d9b5 chore(release): v0.10.265`；master fast-forward 合并，tag `v0.10.265` 已在本地。**`git push origin master` 与 `git push origin v0.10.265` 失败**（代理 127.0.0.1:51081 离线，git 配置 http.proxy 指向它；7890/10809/8080 也未监听）。待代理恢复后执行：
+  ```
+  git push origin master && git push origin v0.10.265
+  ```
+- 三处版本一致：`package.json` / `package-lock.json` / `android/app/build.gradle`（versionCode `10265` / versionName `0.10.265`）；`changelogs/2026-12.md` 顶部新增条目；根 `CHANGELOG.md` 索引行改 `0.10.253 ~ 0.10.265 | 11`，最近 5 版插入新条目并移除 0.10.259。
+- 工作区另有**未提交**改动：`src/ui/harness.html`（斜杠菜单 CSS：`.slash-menu` 加 `max-width:720px` 居中 + `.si-desc` 去掉 `margin-left:auto`，修「技能/工具名字与描述之间大片空白」）。已验证（复现页 gap 529→9px，真机 720px 居中），未提交待用户决定。
 
 ## 发布 0.10.263（2026-12-10）
 
