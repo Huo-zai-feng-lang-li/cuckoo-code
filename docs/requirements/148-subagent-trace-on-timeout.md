@@ -60,3 +60,11 @@ ERROR: 子代理执行超时
 - 成功完成时不产生 trace 文件（无额外 IO）。
 - 轨迹落盘失败时仍抛出原始错误，不掩盖。
 - typecheck / 全量测试 / lint / compile 全绿。
+
+## 已知边界（未覆盖，需知悉）
+
+- **只覆盖 API 子代理**（`runApiSubagent`，走 headless + 工具循环）。**网页子代理**（`src/app/subagent.ts` 的隐藏窗口路径，
+  `waitForDone` 超时 → `throw new Error('子代理执行超时')`）仍无轨迹：它的进度在渲染进程/网页 DOM 里，主进程拿不到。
+  网页子代理超时仍只有一行错误。若后续要覆盖，需要 bridge 侧上报进度（另开需求）。
+- 轨迹文件写在 `%TMP%/cuckoo-subagent/trace-<jobId>.md`，**不会被自动清理**（与既有的 `result-*.txt`/`diff-*.diff` 同目录同策略）。
+- 轨迹只保留**最近 60 条**工具调用（每条输出 ≤1500 字），更早的会被丢弃；模型文本只留最后 4000 字。

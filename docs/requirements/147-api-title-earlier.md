@@ -34,13 +34,15 @@ updated: 2026-12-10
 
 改为 `titleSeq: number`：
 - 每次发起请求 `++titleSeq`，回调时校验 `seq === st.titleSeq` 才写回，旧结果直接丢弃。
-- `titlePending` 保留为「已有在途请求」的快速判断，但不再作为唯一闸门。
+- `titlePending` **已移除**：`titleStage`（none/early/final）+ `titleSeq` 已完整表达「是否还需生成」与「结果是否过期」，
+  布尔标志不再需要，删掉避免两份状态不同步。（实现见 `maybeAutoSessionTitle` 注释 L232-233。）
 
-### C. 短消息跳过模型总结
+### C. ~~短消息跳过模型总结~~（未采纳，已从方案中删除）
 
-首条用户文本足够短且无换行（≤ 20 字）时，`deriveSessionTitle()` 的临时标题已是理想结果，跳过模型请求：
-- 省一次 API 调用；
-- 避免"标题跳变"（临时标题和模型标题几乎一样却闪一下）。
+~~首条用户文本足够短且无换行（≤ 20 字）时跳过模型请求。~~
+**未实现**：该规则会把「你好啊」「帮我改标题」这类短消息也跳过，而现有 6 条标题测试正是用短句
+（3~18 字）驱动的——采纳会与既有行为/测试冲突，实测收益（省一次 512 token 请求）远小于代价。
+保留现状：任何长度的首条消息都照常触发一次标题总结。
 
 ### D. 触发点
 
@@ -52,14 +54,13 @@ updated: 2026-12-10
 
 - `src/api-transport/runtime.ts`：`SessionState` 增加 `titleSeq`；`maybeAutoSessionTitle` 重写；两处触发点调整。
 - `src/api-transport/cuckoo-js-loop.ts`：如中间轮已有可见文本，透出触发钩子（优先不改该文件，由 runtime 在 `runCuckooJsTurn` 返回前不介入；若必须改，控制在 hooks 内）。
-- `test/api-transport/runtime.test.js`：补充早触发、final 覆盖、短消息跳过、并发乱序丢弃用例。
+- `test/api-transport/runtime.test.js`：补充早触发、final 覆盖、并发乱序丢弃用例。
 - 纯内部行为，不改 UI/事件协议；`api-session-title` 事件保持不变。
 
 ## 验收
 
 - 长任务（首轮含工具调用）在**第一个 assistant 文本出现后**即更新标题，不必等整轮结束。
-- 整轮结束后 final 触发可校正标题；乱序返回时旧 early 结果不覆盖新 final。
-- 首条提问 ≤20 字且单行时不发起模型标题请求，临时标题保持不变。
+- 整轮结束后 final 触发可校正标题（early 成功后仍会校正一次，见 2026-12-10 修复）；乱序返回时旧 early 结果不覆盖新 final。
 - `nameConversation` 设置过的标题不被自动标题覆盖。
 - 标题请求失败/超时不影响主对话，不产生未捕获异常。
 - typecheck / 全量测试 / lint / compile 全绿。
