@@ -897,6 +897,43 @@ test('final 阶段标题请求失败后，下一轮对话仍能重试标题', as
   }
 });
 
+test('early 成功后，整轮收尾仍会用完整问答校正一次标题', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let calls = 0;
+  const titleInputs = [];
+  h.titleImpl = async (args) => {
+    titleInputs.push(args.assistant);
+    return titleInputs.length === 1 ? '早期标题' : '校正后标题';
+  };
+  h.streamImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        text: '我先看下结构', think: '', finishReason: 'tool_calls',
+        toolCalls: [toolCall('c-corr', 'bash')],
+      };
+    }
+    return { text: '整轮最终结论', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  h.executeImpl = async () => ({ success: true, output: 'ok' });
+  const ctx = { ...makeCtx(), profileId: 'correct-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '帮我完整梳理并改造这个模块的所有问题');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(titleInputs.length, 2, 'early + final 应各请求一次：' + JSON.stringify(titleInputs));
+    assert.equal(titleInputs[0], '我先看下结构', 'early 用首个中间文本');
+    assert.equal(titleInputs[1], '整轮最终结论', 'final 用完整首轮的最终回复校正');
+    assert.equal(h.titleUpdates.at(-1).title, '校正后标题');
+  } finally {
+    h.titleImpl = null;
+    h.executeImpl = null;
+  }
+});
+
 test('早/晚两段标题请求乱序返回时，只有最新一次能写回', async () => {
   h.toolMode = 'native';
   h.autoCompact = false;

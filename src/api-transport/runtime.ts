@@ -264,7 +264,9 @@ function maybeAutoSessionTitle(
       }
       st.title = title;
       st.titleSource = 'auto';
-      st.titleStage = 'final'; // 已拿到标题，收尾阶段无需再请求
+      // early 成功仍保持 'early'：整轮收尾时用完整首轮问答再校正一次（early 只看到
+      // 第一个中间文本，信息不全）；final 成功才落定 'final'，避免每轮重复请求。
+      st.titleStage = stage === 'early' ? 'early' : 'final';
       if (!updateApiSessionTitle(profileId, sessionId, title, 'auto')) return;
       emit(ctx, { type: 'api-session-title', sessionId, title });
     })
