@@ -284,3 +284,53 @@ test('cuckoo-js 模式明确拒绝', async () => {
     /native/
   );
 });
+
+test('中断（超时/取消）时把已跑轨迹落盘，错误信息带可读取路径', async () => {
+  const fs = await import('node:fs');
+  const ac = new AbortController();
+  // 第 1 轮：返回一个工具调用并执行成功；随后用户中止 → 应抛错并落盘轨迹
+  let streams = 0;
+  const err = await runApiSubagent({
+    ctx: makeCtx(),
+    agent: { name: 'worker', tools: ['read'], maxTurns: 5 },
+    task: '分析项目',
+    jobId: -77,
+    signal: ac.signal,
+  }, {
+    readConnectionImpl: () => ({ connection: connection() }),
+    buildToolsImpl: () => [tool('read')],
+    buildSystemPromptImpl: () => 'SYSTEM',
+    buildEvidenceImpl: async () => 'EVIDENCE',
+    streamChatImpl: async () => {
+      streams++;
+      if (streams === 1) {
+        return {
+          text: '我先读一下配置',
+          think: '',
+          finishReason: 'tool_calls',
+          toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{"filePath":"a.ts"}' } }],
+        };
+      }
+      return { text: 'done', think: '', finishReason: 'stop', toolCalls: [] };
+    },
+    executeToolImpl: async () => {
+      // 工具执行后立刻中止，模拟超时/用户停止
+      ac.abort();
+      return { success: true, output: 'FILE_CONTENT_SHOULD_BE_IN_TRACE' };
+    },
+  }).then(() => null, (e) => e);
+
+  assert.ok(err, '中断时应抛错');
+  assert.match(err.message, /取消|超时/);
+  const m = err.message.match(/轨迹已保存：(.+?\.md)/);
+  assert.ok(m, '错误信息应包含轨迹文件路径：' + err.message);
+  const tracePath = m[1].trim();
+  assert.ok(fs.existsSync(tracePath), '轨迹文件应真实存在：' + tracePath);
+  const content = fs.readFileSync(tracePath, 'utf-8');
+  assert.match(content, /worker/, '轨迹应含代理名');
+  assert.match(content, /read/, '轨迹应含执行的工具名');
+  assert.match(content, /FILE_CONTENT_SHOULD_BE_IN_TRACE/, '轨迹应含工具输出');
+  assert.match(content, /我先读一下配置/, '轨迹应含中断前的模型文本');
+  // 清理
+  try { fs.unlinkSync(tracePath); } catch { /* ignore */ }
+});

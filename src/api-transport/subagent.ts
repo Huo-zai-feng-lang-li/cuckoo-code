@@ -109,6 +109,43 @@ async function capResultText(text: string, jobId: number): Promise<string> {
     + '\n…（结果过长，已落盘 ' + text.length + ' 字符：' + file + '；需要细节时 read 该文件）';
 }
 
+/**
+ * 子代理中断轨迹。
+ *
+ * 背景：子代理跑 10 分钟超时后，父代理原本只拿到一行「子代理执行超时」，
+ * 不知道它读了哪些文件、执行了什么命令、走到第几轮——等于白等。
+ * 这里记录每轮工具调用与输出，超时/取消时落盘并在错误信息里附路径，供父代理续做。
+ */
+interface SubagentTrace {
+  agentName: string;
+  round: number;
+  entries: string[];
+  lastText: string;
+}
+
+async function dumpTrace(trace: SubagentTrace, jobId: number): Promise<string | null> {
+  try {
+    const body = [
+      '# 子代理中断轨迹（job ' + jobId + '，代理 ' + trace.agentName + '）',
+      '',
+      '> 子代理未正常结束。下面是中断前已执行的最完整记录。',
+      '> 磁盘上的文件改动是真实的，请用 git status / git diff 核对后再继续。',
+      '',
+      '## 执行到第 ' + (trace.round + 1) + ' 轮',
+      '',
+      trace.entries.length > 0 ? trace.entries.join('\n\n') : '（尚未执行任何工具调用）',
+      '',
+      '## 最后的模型文本',
+      '',
+      trace.lastText ? capText(trace.lastText, 4_000) : '（无）',
+      '',
+    ].join('\n');
+    return await writeTemp('trace-' + jobId + '.md', body);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function git(projectDir: string, args: string[]): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
@@ -329,68 +366,98 @@ export async function runApiSubagent(
     try { req.onProgress(patch); } catch (_) { /* ignore */ }
   };
 
-  for (let round = 0; round < maxRounds; round++) {
-    if (req.signal.aborted) throw new Error('子代理已被取消');
-    messages = trimMessagesToBudget(messages, budget.inputBudget);
-    const result: StreamChatResult = await stream({
-      config: cfg.config,
-      messages,
-      signal: req.signal,
-      tools,
-      maxOutputTokens: budget.outputReserve,
-      reasoningEffort: connection.reasoningEffort,
-      usageReporting: connection.usageReporting,
-      onText: (text, think) => {
-        lastText = text || lastText;
-        progress({ preview: capText((think ? think + '\n' : '') + text, 600), status: 'running' });
-      },
-    });
-    if (req.signal.aborted) throw new Error('子代理已被取消');
-    if (result.text) lastText = result.text;
-
-    if (!result.toolCalls || result.toolCalls.length === 0) {
-      const raw = result.text || lastText || '（子代理没有返回文本）';
-      const text = await capResultText(raw, req.jobId);
-      progress({ status: 'done', preview: capText(raw, 600) }, true);
-      return { text, partial: false };
-    }
-
-    messages.push({
-      role: 'assistant',
-      content: result.text || null,
-      tool_calls: result.toolCalls,
-    });
-
-    for (let i = 0; i < result.toolCalls.length; i++) {
-      const call = result.toolCalls[i];
+  // 中断轨迹：每轮工具调用与输出都留一份，供超时/取消后父代理续做。
+  const trace: SubagentTrace = { agentName: req.agent.name, round: 0, entries: [], lastText: '' };
+  const loop = async (): Promise<ApiSubagentResult> => {
+    for (let round = 0; round < maxRounds; round++) {
+      trace.round = round;
       if (req.signal.aborted) throw new Error('子代理已被取消');
-      let exec;
-      try {
-        exec = await executeTool(ctx, call, req.signal, {
-          silent: true,
-          extraParams,
-          allowedTools: allowedToolNames,
-        });
-      } catch (err: any) {
-        // 单个工具失败不拖垮整个作业：回填错误让模型自纠或绕行
-        exec = { success: false, output: 'ERROR: ' + (err && err.message ? err.message : String(err)) };
-      }
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id || ('call_' + round + '_' + i),
-        content: exec.output,
+      messages = trimMessagesToBudget(messages, budget.inputBudget);
+      const result: StreamChatResult = await stream({
+        config: cfg.config,
+        messages,
+        signal: req.signal,
+        tools,
+        maxOutputTokens: budget.outputReserve,
+        reasoningEffort: connection.reasoningEffort,
+        usageReporting: connection.usageReporting,
+        onText: (text, think) => {
+          lastText = text || lastText;
+          trace.lastText = lastText;
+          progress({ preview: capText((think ? think + '\n' : '') + text, 600), status: 'running' });
+        },
       });
-      progress({
-        turn: round + 1,
-        status: 'running',
-        preview: capText((call.function && call.function.name ? call.function.name + ': ' : '') + exec.output, 600),
-      }, true);
-    }
-  }
+      if (req.signal.aborted) throw new Error('子代理已被取消');
+      if (result.text) {
+        lastText = result.text;
+        trace.lastText = lastText;
+      }
 
-  const raw = (lastText || '（子代理轮次用尽，没有最终答复）')
-    + '\n\n（子代理轮次用尽：' + maxRounds + ' 轮，结果可能不完整）';
-  const text = await capResultText(raw, req.jobId);
-  progress({ status: 'done', preview: capText(raw, 600) }, true);
-  return { text, partial: true };
+      if (!result.toolCalls || result.toolCalls.length === 0) {
+        const raw = result.text || lastText || '（子代理没有返回文本）';
+        const text = await capResultText(raw, req.jobId);
+        progress({ status: 'done', preview: capText(raw, 600) }, true);
+        return { text, partial: false };
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: result.text || null,
+        tool_calls: result.toolCalls,
+      });
+
+      for (let i = 0; i < result.toolCalls.length; i++) {
+        const call = result.toolCalls[i];
+        if (req.signal.aborted) throw new Error('子代理已被取消');
+        let exec;
+        try {
+          exec = await executeTool(ctx, call, req.signal, {
+            silent: true,
+            extraParams,
+            allowedTools: allowedToolNames,
+          });
+        } catch (err: any) {
+          // 单个工具失败不拖垮整个作业：回填错误让模型自纠或绕行
+          exec = { success: false, output: 'ERROR: ' + (err && err.message ? err.message : String(err)) };
+        }
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id || ('call_' + round + '_' + i),
+          content: exec.output,
+        });
+        // 记录到中断轨迹：工具名 + 精简后的输出（每条最多 1500 字，只留最近 60 条防爆内存）
+        const toolName = (call.function && call.function.name) || 'unknown';
+        trace.entries.push(
+          '### [' + (round + 1) + '] ' + toolName + '\n```\n'
+          + capText(String(exec.output == null ? '' : exec.output), 1_500)
+          + '\n```'
+        );
+        if (trace.entries.length > 60) trace.entries.splice(0, trace.entries.length - 60);
+        progress({
+          turn: round + 1,
+          status: 'running',
+          preview: capText((call.function && call.function.name ? call.function.name + ': ' : '') + exec.output, 600),
+        }, true);
+      }
+    }
+
+    const raw = (lastText || '（子代理轮次用尽，没有最终答复）')
+      + '\n\n（子代理轮次用尽：' + maxRounds + ' 轮，结果可能不完整）';
+    const text = await capResultText(raw, req.jobId);
+    progress({ status: 'done', preview: capText(raw, 600) }, true);
+    return { text, partial: true };
+  };
+
+  try {
+    return await loop();
+  } catch (err: any) {
+    // 中断（超时/取消/请求异常）：把已跑轨迹落盘，错误信息附路径，父代理可 read 后接着做。
+    // 落盘失败不掩盖原始错误。
+    const tracePath = await dumpTrace(trace, req.jobId);
+    const base = (err && err.message) || String(err);
+    const hint = tracePath
+      ? '\n\n（中断前的执行轨迹已保存：' + tracePath + '；可 read 该文件了解子代理做到哪一步。磁盘上的文件改动是真实的，请用 git status / git diff 核对后再继续。）'
+      : '';
+    throw new Error(base + hint);
+  }
 }

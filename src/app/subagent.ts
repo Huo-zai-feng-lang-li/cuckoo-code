@@ -266,11 +266,19 @@ async function runApiAgentJob(opts: {
     updateRunning(jobId, { status: 'done', preview: (result.text || '').slice(0, 200), result: (finalText || '').slice(0, 4000) });
     return finalText;
   } catch (err: any) {
-    const msg = job.reason === 'timeout'
+    // 超时/取消时不能只回一句硬编码文案：runApiSubagent 会在 err.message 里附
+    // 「中断轨迹已保存到 xxx」的路径，父代理靠它才能读到子代理做到哪一步。
+    const cause = err && err.message ? String(err.message) : '';
+    const prefix = job.reason === 'timeout'
       ? '子代理执行超时'
       : job.reason === 'cancelled'
         ? '子代理已被用户取消'
-        : (err && err.message ? err.message : String(err));
+        : '';
+    // 底层因 abort 抛的是「子代理已被取消」，对超时场景会误导；
+    // 只把其中的轨迹提示（路径）摘出来，与真实原因拼接，避免语义重复或错位。
+    const hintAt = cause.indexOf('\n\n（中断前的执行轨迹');
+    const hint = hintAt >= 0 ? cause.slice(hintAt) : '';
+    const msg = prefix ? prefix + hint : (cause || String(err));
     updateRunning(jobId, { status: 'error', error: msg, result: 'ERROR: ' + msg });
     throw new Error(msg);
   } finally {

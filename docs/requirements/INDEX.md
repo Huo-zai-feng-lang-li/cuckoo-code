@@ -136,5 +136,6 @@
 | 145 | feature | [API 上下文预算可见性（设置弹窗实时提示 + 状态栏容量显示）](./145-api-budget-visibility.md) | done | feat/145-api-budget-hint | 2026-12-09 |
 | 146 | feature | [API 会话模型总结标题 + 子代理卡片展开](./146-api-session-title-and-subagent-card.md) | done | feat/146-api-session-title | 2026-12-09 |
 | 147 | feature | [API 会话标题提前生成](./147-api-title-earlier.md) | done | feat/147-api-title-earlier | 2026-12-10 |
+| 148 | fix | [子代理超时/取消时保留执行轨迹](./148-subagent-trace-on-timeout.md) | done | fix/148-subagent-trace-on-timeout | 2026-12-10 |
 
-共 131 个需求。
+共 132 个需求。
