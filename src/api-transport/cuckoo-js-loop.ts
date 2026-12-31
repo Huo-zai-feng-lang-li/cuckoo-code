@@ -35,7 +35,10 @@ export interface CuckooTurnState {
   title: string;
   /** 标题来源与后台标题请求标记，由 runtime 统一维护 */
   titleSource: 'default' | 'auto' | 'manual';
-  titlePending: boolean;
+  /** 标题生成进度：none / early / final（由 runtime 维护） */
+  titleStage: 'none' | 'early' | 'final';
+  /** 标题请求序号（防早/晚两段请求乱序覆盖） */
+  titleSeq: number;
   createdAt: number;
   messages: ApiChatMessage[];
   controller: AbortController | null;
@@ -55,6 +58,8 @@ export interface CuckooTurnHooks {
   persist: (ctx: any, state: CuckooTurnState) => void;
   trimHistory: (state: CuckooTurnState, budget: number) => void;
   uiDropped: (state: CuckooTurnState) => boolean;
+  /** 中间轮已有可见正文时提前触发标题（runtime 注入；缺失则退化为整轮收尾触发） */
+  earlyTitle?: (state: CuckooTurnState) => void;
 }
 
 type CuckooCode = 'stopped' | 'tools_disabled' | 'rounds_limit' | 'request_failed' | 'mode_mismatch';
@@ -239,7 +244,11 @@ export async function runCuckooJsTurn(input: {
       });
       hooks.trimHistory(state, budget.inputBudget);
       hooks.persist(ctx, state);
-      if (visible) hooks.emit(ctx, { type: 'assistant', text: visible, hasTool: true });
+      if (visible) {
+        hooks.emit(ctx, { type: 'assistant', text: visible, hasTool: true });
+        // 长任务提前出标题：首个可见正文已落库，不必等整轮脚本跑完。
+        try { if (hooks.earlyTitle) hooks.earlyTitle(state); } catch (_) { /* ignore */ }
+      }
 
       if (!toolsEnabled) {
         const msg = '模型输出了工具代码块，但当前 API 连接的工具调用开关是关闭的。可在“API 设置”里打开。';

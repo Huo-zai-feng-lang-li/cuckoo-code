@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   savedOpts: null,
   titleUpdates: [],
   titleArgs: null,
+  snapTitle: null,
+  snapTitleSource: null,
 }));
 
 vi.mock('../../src/api-transport/client.js', async (importOriginal) => {
@@ -88,7 +90,7 @@ vi.mock('../../src/api-transport/attachments.js', () => ({
 vi.mock('../../src/api-transport/session-store.js', () => ({
   loadApiSession: () => h.loadMessages,
   loadApiSessionSnapshot: () => (h.loadMessages.length
-    ? { id: 's', title: 't', createdAt: 1, updatedAt: 1, messages: h.loadMessages, toolMode: h.snapToolMode || h.toolMode }
+    ? { id: 's', title: h.snapTitle || 't', titleSource: h.snapTitleSource || 'default', createdAt: 1, updatedAt: 1, messages: h.loadMessages, toolMode: h.snapToolMode || h.toolMode }
     : null),
   getActiveApiSessionId: () => 's',
   deriveSessionTitle: () => 't',
@@ -757,5 +759,183 @@ test('nameConversation 在 API 模式直写会话标题并锁定 manual，自动
     assert.equal(h.savedOpts.titleSource, 'manual');
   } finally {
     h.titleImpl = null;
+  }
+});
+
+test('长任务在首个 assistant 文本出现时就提前生成标题，不等整轮工具跑完', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let calls = 0;
+  const titleCalls = [];
+  h.titleImpl = async (args) => {
+    titleCalls.push({ firstUser: args.firstUser, assistant: args.assistant, atRound: calls });
+    return '提前标题';
+  };
+  h.streamImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      // 第 1 轮：说一句话，然后调用工具 → 这时就应该触发 early 标题
+      return {
+        text: '我先看看目录结构', think: '', finishReason: 'tool_calls',
+        toolCalls: [toolCall('c-early', 'bash')],
+      };
+    }
+    return { text: '全部做完', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  h.executeImpl = async () => ({ success: true, output: 'ok' });
+  const ctx = { ...makeCtx(), profileId: 'early-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '把整个项目重构一遍并跑完全部测试');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(titleCalls.length >= 1, '应在工具轮期间就发起标题请求');
+    // 第一次请求必须发生在第 1 轮（工具还没跑完），而不是最终轮之后
+    assert.equal(titleCalls[0].assistant, '我先看看目录结构', '早触发应使用首个 assistant 文本');
+    const titleEvt = h.sent.find((e) => e.type === 'api-session-title');
+    assert.ok(titleEvt, '应推送标题事件');
+    assert.equal(titleEvt.title, '提前标题');
+  } finally {
+    h.titleImpl = null;
+    h.executeImpl = null;
+  }
+});
+
+test('已生成过自动标题的会话继续对话时，不再重复请求标题', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  // 模拟一个已有历史、且标题来源已是 auto 的会话快照
+  h.loadMessages = [
+    { role: 'user', content: '之前那个问题' },
+    { role: 'assistant', content: '之前的回答' },
+  ];
+  h.snapTitle = '已有的自动标题';
+  h.snapTitleSource = 'auto';
+  let titleCalled = 0;
+  h.titleImpl = async () => { titleCalled++; return '不该重新生成'; };
+  h.streamImpl = async () => ({ text: '继续回答', think: '', finishReason: 'stop', toolCalls: [] });
+  const ctx = { ...makeCtx(), profileId: 'no-repeat-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '继续追问第二个问题');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(titleCalled, 0, 'auto 标题的会话不该重复生成标题');
+    assert.equal(h.titleUpdates.filter((u) => u.source === 'auto').length, 0);
+  } finally {
+    h.titleImpl = null;
+    h.loadMessages = [];
+    h.snapTitle = null;
+    h.snapTitleSource = null;
+  }
+});
+
+test('标题请求失败后，整轮收尾的 final 触发仍能重试一次', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let calls = 0;
+  let titleAttempts = 0;
+  h.titleImpl = async () => {
+    titleAttempts++;
+    // 第一次（early）失败，第二次（final）成功
+    if (titleAttempts === 1) throw new Error('标题请求失败');
+    return '重试后的标题';
+  };
+  h.streamImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        text: '先看一下结构', think: '', finishReason: 'tool_calls',
+        toolCalls: [toolCall('c-retry', 'bash')],
+      };
+    }
+    return { text: '全部完成', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  h.executeImpl = async () => ({ success: true, output: 'ok' });
+  const ctx = { ...makeCtx(), profileId: 'retry-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '帮我梳理整个项目的依赖关系并给出结论');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(titleAttempts, 2, 'early 失败后 final 应重试一次');
+    assert.equal(h.titleUpdates.at(-1).title, '重试后的标题');
+  } finally {
+    h.titleImpl = null;
+    h.executeImpl = null;
+  }
+});
+
+test('final 阶段标题请求失败后，下一轮对话仍能重试标题', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let attempts = 0;
+  h.titleImpl = async () => {
+    attempts++;
+    if (attempts === 1) throw new Error('final 标题失败');
+    return '第二轮才成功';
+  };
+  h.streamImpl = async () => ({ text: '回答', think: '', finishReason: 'stop', toolCalls: [] });
+  const ctx = { ...makeCtx(), profileId: 'final-retry-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    // 第 1 轮：无工具 → final 触发 → 失败
+    await runtime.sendApiMessage(ctx, '第一个需要总结标题的长问题');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(attempts, 1);
+    assert.equal(h.titleUpdates.filter((u) => u.source === 'auto').length, 0, '失败不应写入标题');
+    // 第 2 轮：stage 已回退，应能重试
+    await runtime.sendApiMessage(ctx, '第二个问题，继续追问');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(attempts, 2, 'final 失败后下一轮应能重试');
+    assert.equal(h.titleUpdates.at(-1).title, '第二轮才成功');
+  } finally {
+    h.titleImpl = null;
+  }
+});
+
+test('早/晚两段标题请求乱序返回时，只有最新一次能写回', async () => {
+  h.toolMode = 'native';
+  h.autoCompact = false;
+  h.loadMessages = [];
+  let calls = 0;
+  let resolveEarly;
+  const earlyPromise = new Promise((resolve) => { resolveEarly = resolve; });
+  h.titleImpl = async (args) => {
+    // 第一次（early）挂起，第二次（final）立即返回
+    if (args.assistant === '先看一下') return earlyPromise;
+    return '最终标题';
+  };
+  h.streamImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        text: '先看一下', think: '', finishReason: 'tool_calls',
+        toolCalls: [toolCall('c-order', 'bash')],
+      };
+    }
+    return { text: '收尾完成说明', think: '', finishReason: 'stop', toolCalls: [] };
+  };
+  h.executeImpl = async () => ({ success: true, output: 'ok' });
+  const ctx = { ...makeCtx(), profileId: 'order-title' };
+  const runtime = await import('../../src/api-transport/runtime.js');
+  try {
+    const r = await runtime.sendApiMessage(ctx, '帮我完整梳理所有模块的依赖并输出报告');
+    assert.equal(r.success, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // final 先回写
+    assert.equal(h.titleUpdates.at(-1).title, '最终标题');
+    const countBefore = h.titleUpdates.length;
+    // early 迟到：不得覆盖 final
+    resolveEarly('过期的早标题');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(h.titleUpdates.length, countBefore, '迟到的 early 结果不应再写标题');
+    assert.equal(h.titleUpdates.at(-1).title, '最终标题');
+  } finally {
+    h.titleImpl = null;
+    h.executeImpl = null;
   }
 });

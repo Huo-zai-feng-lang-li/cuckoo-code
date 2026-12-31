@@ -31,8 +31,13 @@ interface SessionState {
   title: string;
   /** 标题来源：default=首条用户原文；auto=模型总结；manual=显式命名（自动标题不得覆盖） */
   titleSource: 'default' | 'auto' | 'manual';
-  /** 后台标题请求进行中，防止同一会话并发多次请求 */
-  titlePending: boolean;
+  /**
+   * 标题生成进度：none=未尝试；early=已在首个 assistant 文本时触发过；
+   * final=整轮收尾已触发/已跳过（不再请求）。
+   */
+  titleStage: 'none' | 'early' | 'final';
+  /** 标题请求序号：早/晚两段请求可能乱序返回，只有最新序号能写回 */
+  titleSeq: number;
   createdAt: number;
   messages: ApiChatMessage[];
   controller: AbortController | null;
@@ -142,7 +147,9 @@ function getState(ctx: any, sessionId?: string): SessionState {
       sessionId: sid,
       title: snap ? snap.title : '新对话',
       titleSource: snap && snap.titleSource === 'manual' ? 'manual' : (snap && snap.titleSource === 'auto' ? 'auto' : 'default'),
-      titlePending: false,
+      // 重启后不再补标题：auto/manual 视为已完成，避免每次开窗口都重复请求。
+      titleStage: snap && (snap.titleSource === 'auto' || snap.titleSource === 'manual') ? 'final' : 'none',
+      titleSeq: 0,
       createdAt: snap ? snap.createdAt : Date.now(),
       messages: snap ? snap.messages : [],
       controller: null,
@@ -205,29 +212,69 @@ function latestAssistantText(st: SessionState): string {
 }
 
 /**
- * 首轮对话结束后用模型生成一次会话标题。
- * 只对 titleSource=default 的会话触发；manual/auto 一律不动。
+ * 用模型生成一次会话标题（≤12 字）。
+ *
+ * 两段式触发，解决「长任务要等整轮跑完才有标题」：
+ *  - early：首个有正文的 assistant 文本出现时触发，长任务也能尽早拿到标题；
+ *  - final：整轮收尾时兜底触发（early 已成功则不再请求）。
+ *
+ * 并发防护：early/final 可能同时在途，用 titleSeq 递增序号判定，只有最新一次结果能写回。
+ * manual（nameConversation 显式命名）永远优先，自动标题一律不覆盖。
  * 后台执行、失败静默，绝不阻塞或影响主对话。
  */
-function maybeAutoSessionTitle(ctx: any, st: SessionState, config: any, conversationId?: string): void {
-  if (st.disposed || st.titlePending || st.titleSource !== 'default') return;
+function maybeAutoSessionTitle(
+  ctx: any,
+  st: SessionState,
+  config: any,
+  stage: 'early' | 'final' = 'final',
+  conversationId?: string,
+): void {
+  // titleStage 已完整表达「是否还需生成」；manual 保护单独保留：nameConversation
+  // 可能在同一轮工具执行中途把标题锁成 manual，此后不得再被自动标题覆盖。
+  if (st.disposed || st.titleSource === 'manual' || !config) return;
+  if (stage === 'early') {
+    // early 只在从未尝试过、且仍是默认标题时尝试一次
+    if (st.titleStage !== 'none' || st.titleSource !== 'default') return;
+  } else if (st.titleStage === 'final') {
+    return; // 已收尾（含 early 成功），不再重复请求
+  }
   const firstUser = firstVisibleUserText(st);
   const assistant = latestAssistantText(st);
-  if (!firstUser || !assistant || !config) return;
+  if (!firstUser || !assistant) {
+    // final 缺料也要落定，避免后续每轮反复尝试
+    if (stage === 'final') st.titleStage = 'final';
+    return;
+  }
   const profileId = profileOf(ctx);
   if (!profileId) return;
-  st.titlePending = true;
+  st.titleStage = stage;
+  const seq = ++st.titleSeq;
   const sessionId = st.sessionId;
   generateSessionTitle({ config, firstUser, assistant, conversationId })
     .then((title) => {
-      if (!title || st.disposed || st.titleSource === 'manual') return;
+      // 迟到/已销毁：不得改任何状态（新请求已接管 stage 与 seq）
+      if (st.disposed || seq !== st.titleSeq) return;
+      // 已显式命名：不覆盖标题，也不再回退 stage（manual 后不会再自动生成）
+      if (st.titleSource === 'manual') return;
+      if (!title) {
+        // 空标题（模型输出不可用）：final 空标题会把 stage 锁死，必须回退以便下轮重试；
+        // early 空标题时 stage='early'，final 天然还能再试。
+        if (stage === 'final') st.titleStage = 'early';
+        return;
+      }
       st.title = title;
       st.titleSource = 'auto';
+      st.titleStage = 'final'; // 已拿到标题，收尾阶段无需再请求
       if (!updateApiSessionTitle(profileId, sessionId, title, 'auto')) return;
       emit(ctx, { type: 'api-session-title', sessionId, title });
     })
-    .catch(() => { /* 标题只是列表装饰，失败不影响对话 */ })
-    .finally(() => { st.titlePending = false; });
+    .catch(() => {
+      // 标题只是列表装饰，失败不影响对话；但必须允许后续重试：
+      // 请求前已把 stage 置为本次的 stage。若本次是 final 且失败，stage 停在 'final'
+      // 会被 final 闸门永久挡住（原 titlePending 复位后下轮还能重试）。
+      // early 失败时 stage='early'，final 天然还能再试，无需处理。
+      if (seq === st.titleSeq && stage === 'final') st.titleStage = 'early';
+    });
 }
 
 function parseToolArguments(raw: any): any {
@@ -761,7 +808,8 @@ export function resetApiSession(ctx: any): void {
   st.usageTotal = {};
   st.title = '新对话';
   st.titleSource = 'default';
-  st.titlePending = false;
+  st.titleStage = 'none';
+  st.titleSeq++;
   clearApiSession(profileOf(ctx));
   st.controller = null;
   abortRunningWork(ctx);
@@ -946,12 +994,14 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         // cuckoo-js 的内部工具轮也会裁剪历史；走带提示的入口，避免静默丢上下文。
         trimHistory: (state, budget) => trimHistoryWithNotice(ctx, state, budget, false),
         uiDropped,
+        // 中间轮已有可见正文 → 提前出标题（长任务不必等整轮脚本跑完）
+        earlyTitle: (state) => maybeAutoSessionTitle(ctx, state as SessionState, opts.config, 'early', 'cuckoo-js:' + state.sessionId + ':title'),
       },
     });
-    // cuckoo-js 同样需要会话总结标题（首轮最终回复后补一次，失败静默）。
+    // cuckoo-js 同样需要会话总结标题（整轮收尾兜底；early 已在中间轮触发过）。
     // 标题请求走按会话固定的专用 conversation id，避免每次请求都在网关新建网页会话。
     if (result && result.success && result.text) {
-      maybeAutoSessionTitle(ctx, st, opts.config, 'cuckoo-js:' + st.sessionId + ':title');
+      maybeAutoSessionTitle(ctx, st, opts.config, 'final', 'cuckoo-js:' + st.sessionId + ':title');
     }
     return result;
   }
@@ -1089,7 +1139,7 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
         emit(ctx, { type: 'status', text: '就绪', busy: false });
         emit(ctx, { type: 'task-idle' });
         // 首轮完成后异步补一个模型总结标题（不阻塞收尾，失败静默）
-        if (lastText) maybeAutoSessionTitle(ctx, st, config);
+        if (lastText) maybeAutoSessionTitle(ctx, st, config, 'final');
         return { success: true, text: lastText };
       }
 
@@ -1116,6 +1166,9 @@ export async function sendApiMessage(ctx: any, text: string, files?: IncomingAtt
       completedToolIds.clear();
       st.messages.push(assistant);
       persist(ctx, st);
+      // 长任务提前出标题：首个有正文的 assistant 已落库，不必等整轮工具跑完。
+      // 只有仍为默认标题、且从未触发过时才真正发请求（见 maybeAutoSessionTitle 的 early 闸门）。
+      if (lastText) maybeAutoSessionTitle(ctx, st, config, 'early');
 
       for (const call of calls) {
         if (controller.signal.aborted || uiDropped(st)) return { success: false, error: '已停止', code: 'stopped' };
