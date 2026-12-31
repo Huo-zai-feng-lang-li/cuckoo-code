@@ -1,8 +1,17 @@
 # 最新接续状态 (2026-12-10)
 
-> 当前分支 `master`，版本 `0.10.265`（本地已提交+打 tag，**推送因代理离线未完成**）。版本号任意位置禁含数字 4。
+> 当前分支 `master`，版本 `0.10.265`（已推送，CI 构建中）。版本号任意位置禁含数字 4。
 
-## 发布 0.10.265（2026-12-10）— 等待推送
+## 修复 148：子代理超时保留执行轨迹（2026-12-10，已推送 master）
+
+- 问题：`runAgent` 默认超时 10 分钟，超时/取消后父代理只拿到一行 `ERROR: 子代理执行超时`——读了哪些文件、跑了什么命令、走到第几轮全丢，等于白等。
+- 修复 `src/api-transport/subagent.ts`：主循环记录 `SubagentTrace{agentName, round, entries[], lastText}`（每轮工具名+输出 ≤1500 字、最多留 60 条）；主循环包成内部 `loop()`，外层 catch 调 `dumpTrace()` 写 `%TMP%/cuckoo-subagent/trace-<jobId>.md` 并附路径到错误消息。落盘失败不掩盖原错。
+- 修复 `src/app/subagent.ts`：`runApiAgentJob` catch 原本**硬编码**超时/取消文案、丢弃 `err.message`（会把轨迹路径吞掉）；改为提取 `（中断前的执行轨迹` 段落与真实原因拼接。
+- 测试：`test/api-transport/subagent.test.js` +1 用例（中断后轨迹文件真实存在，含代理名/工具名/工具输出/模型文本）。变异验证：删 `dumpTrace` 调用 → 用例失败。
+- 验证：typecheck 绿 / 全量 **183 文件 1877 用例** / lint 0 error 75 warning / compile 绿；生成物仅换行符差异已还原。
+- 提交 `6a6fa39 fix(subagent): 超时/取消时保留执行轨迹`，已 fast-forward 合并 master 并推送。
+
+## 发布 0.10.265（2026-12-10）— 已推送
 
 - 改动：API 会话模型总结标题改为两段式触发 —— **early**（首个有正文的 assistant 文本出现即生成，长任务不必等工具轮跑完）+ **final**（整轮收尾兜底，early 已成功则不再请求）。
 - 实现：`SessionState` 删除 `titlePending: boolean`，改为 `titleStage: 'none'|'early'|'final'` + `titleSeq: number`（递增序号，乱序返回只认最新）；`maybeAutoSessionTitle(ctx, st, config, stage, conversationId?)`。
